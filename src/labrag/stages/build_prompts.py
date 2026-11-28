@@ -8,7 +8,8 @@ without), reference (trimmed only).
 An experiment fixes, per dataset, the target and corpus roles (EXPERIMENTS): ``pilot``
 (CheXpert Plus pilot split), ``val`` (every val study of MIMIC-CXR and ReXGradient,
 corpus train only; their thresholds were set on val, so max-F1 labels are in-sample),
-``smoke`` (100 of those val patients, one study each), ``test`` (every test study,
+``smoke`` (100 of those val patients, one study each), ``selection`` (400 of them,
+one study each: choosing a tuned LLM's checkpoint), ``test`` (every test study,
 corpus train only, as val), ``train`` (every train-role study of CheXpert Plus,
 MIMIC-CXR and ReXGradient, corpus train: prompts for fine-tuning the LLM; the
 classifier trained on these studies, so predicted labels are in-sample).
@@ -140,6 +141,8 @@ VAL = {
     "corpus": ("train",),
 }
 SMOKE = VAL | {"sample": {"patients": 100, "seed": 20261119}}
+# a tuned LLM's checkpoints, each scored on these (MIMIC-CXR val has 427 patients)
+SELECTION = VAL | {"sample": {"patients": 400, "seed": 20261128}}
 TEST = {"targets": ("test",), "corpus": ("train",)}
 # LLM fine-tuning prompts: the train studies, retrieving from the other train patients
 TRAIN = {"targets": ("train",), "corpus": ("train",)}
@@ -151,6 +154,7 @@ EXPERIMENTS = {
         },
     },
     "smoke": {"mimic": SMOKE, "rexgradient": SMOKE},
+    "selection": {"mimic": SELECTION, "rexgradient": SELECTION},
     "val": {"mimic": VAL, "rexgradient": VAL},
     "test": {"mimic": TEST, "rexgradient": TEST},
     "train": {"chexpertplus": TRAIN, "mimic": TRAIN, "rexgradient": TRAIN},

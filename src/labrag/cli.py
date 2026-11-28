@@ -312,6 +312,11 @@ def add_generate(sub) -> None:
         required=True,
         choices=sorted(serving.load_config("sampling")),
     )
+    p.add_argument(
+        "--adapter",
+        help="a tune checkpoint served with the model: "
+        "adapters/<...>/<model>.<recipe>/checkpoints/<step>",
+    )
 
 
 def add_template(sub) -> None:

@@ -168,3 +168,25 @@ def test_image_id_only_missing_image_is_none(monkeypatch, returncode, stderr, ex
             serving.image_id("x@sha256:1")
     else:
         assert serving.image_id("x@sha256:1") == expected
+
+
+def test_parse_adapter_reads_step_and_recipe_and_checks_the_model(
+    tmp_path, monkeypatch
+):
+    from labrag import artifacts, paths
+
+    monkeypatch.setattr(paths, "SHARED_ROOT", tmp_path)
+    rel = "adapters/train/a-b/sec/cond/prompt/m.recipe"
+    config = {"model": {"name": "m"}, "recipe": {"name": "recipe"}}
+
+    def build(out):
+        (out / "checkpoints" / "500").mkdir(parents=True)
+        (out / "checkpoints" / "500" / "adapter_config.json").write_text("{}")
+
+    artifacts.publish(rel, config, {}, build, shared_root=tmp_path)
+    tune_dir, step, recipe = generate.parse_adapter(f"{rel}/checkpoints/500", "m")
+    assert (tune_dir, step, recipe) == (tmp_path / rel, 500, "recipe")
+    with pytest.raises(SystemExit, match="tunes 'm'"):
+        generate.parse_adapter(f"{rel}/checkpoints/500", "other")
+    with pytest.raises(SystemExit, match="--adapter is"):
+        generate.parse_adapter(rel, "m")

@@ -11,6 +11,10 @@ One server and one request queue serve every prompt artifact of the job, so a lo
 thinking tail is paid once. Built artifacts are skipped (no server if all are). No
 resume: a failed job publishes nothing. Configs: models, sampling, containers, weights.
 
+``--adapter``: a tune checkpoint (``adapters/<...>/<model>.<recipe>/checkpoints/<step>``,
+a LoRA adapter for --model) served with the model; its generations go to
+``<model>.<recipe>-step<step>.<sampling>`` instead of ``<model>.<sampling>``.
+
 Prompts with an image (a record's ``image``, relative to the CXR root) need a model
 entry with ``vision``. Generate prepares the image (8-bit as for the encoder, shorter
 side to the entry's ``short_edge``, none = native) and sends it inline as a PNG, so
@@ -34,6 +38,7 @@ from labrag import artifacts, paths, serving, weights
 from labrag.encoders.images import load_8bit, resize_short_edge
 from labrag.prompts import IMAGE_PART
 
+ADAPTER_FILES = ("adapter_model.safetensors", "adapter_config.json")  # what vLLM reads
 CONCURRENCY = 256  # requests in flight; vLLM batches them
 REQUEST_TIMEOUT_S = 3 * 3600
 # vLLM is served without authentication, but the OpenAI client requires some value.
@@ -52,11 +57,17 @@ def run(
     sampling: str,
     overwrite: bool = False,
     cxr_root: Path | None = None,
+    adapter: str | None = None,
 ) -> list[Path]:
     cxr_root = cxr_root or paths.CXR_ROOT
     model_cfg = serving.load_config("models")[model]
     sampling_cfg = serving.load_config("sampling")[sampling]
     container = serving.load_config("containers")[model_cfg["container"]]
+    tuned = model
+    if adapter:
+        adapter = adapter.strip("/")
+        tune_dir, step, recipe = parse_adapter(adapter, model)
+        tuned = f"{model}.{recipe}-step{step}"
 
     todo, built = [], []  # todo: (prompt relpath, output relpath, config)
     for rel in prompts:
@@ -69,12 +80,14 @@ def run(
             "container": {k: container[k] for k in ("image", "tag", "digest")},
             "sampling": {"name": sampling, **sampling_cfg},
         }
+        if adapter:
+            config["adapter"] = {"path": adapter, "recipe": recipe, "step": step}
         prompt_manifest = artifacts.read_manifest(paths.SHARED_ROOT / "prompts" / rel)
         if prompt_manifest and "image" in prompt_manifest["config"]:
             if "vision" not in model_cfg:
                 raise SystemExit(f"prompts/{rel} shows images; {model!r} has no vision")
             config["image"] = {**IMAGE, "short_edge": model_cfg["vision"]["short_edge"]}
-        out = f"generations/{rel}/{model}.{sampling}/{target_set}"
+        out = f"generations/{rel}/{tuned}.{sampling}/{target_set}"
         if artifacts.is_built(out, config, overwrite):
             built.append(paths.SHARED_ROOT / out)
         else:
@@ -85,6 +98,11 @@ def run(
     # Check every input before taking the GPU.
     model_dir, weights_record = weights.resolve(model_cfg["weights"])
     image = serving.image_record(model_cfg["container"])
+    lora, adapter_record = None, None
+    if adapter:
+        files = [f"checkpoints/{step}/{n}" for n in ADAPTER_FILES]
+        adapter_record = artifacts.artifact_record(tune_dir, only=files)
+        lora = (tuned, tune_dir / "checkpoints" / str(step))
     loaded = []
     for prompt_rel, out, config in todo:
         prompt_dir = paths.SHARED_ROOT / prompt_rel
@@ -107,14 +125,14 @@ def run(
     tokenizer = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
     short_edge = model_cfg.get("vision", {}).get("short_edge")
     with serving.vllm_server(
-        model, model_dir, image, model_cfg["serve_args"]
+        model, model_dir, image, model_cfg["serve_args"], lora
     ) as server:
         started = artifacts.now()
         t0 = time.monotonic()
         results = asyncio.run(
             _generate(
                 server["base_url"],
-                model,
+                tuned,  # the adapter's served name, or the model's
                 sampling_cfg,
                 everything,
                 tokenizer,
@@ -133,6 +151,8 @@ def run(
             "weights": weights_record,
             "container": {k: image[k] for k in ("ref", "image_id")},
         }
+        if adapter_record:
+            inputs["adapter"] = adapter_record
         if any("image" in r for r in rows):
             inputs["images"] = {"root": str(cxr_root)}  # paths in the prompts
         extra = {
@@ -170,6 +190,26 @@ def run(
             artifacts.publish(out, config, inputs, build, overwrite, started=started)
         )
     return built
+
+
+def parse_adapter(adapter: str, model: str) -> tuple[Path, int, str]:
+    """A tune checkpoint's artifact dir, step and recipe (its manifest's)."""
+    parts = adapter.split("/")
+    if len(parts) != 9 or parts[0] != "adapters" or parts[7] != "checkpoints":
+        raise SystemExit(
+            "generate: --adapter is adapters/train/<datasets>/<section>/<condition>/"
+            "<prompt>/<model>.<recipe>/checkpoints/<step>"
+        )
+    tune_dir = paths.SHARED_ROOT / "/".join(parts[:7])
+    manifest = artifacts.read_manifest(tune_dir)
+    if manifest is None:
+        raise SystemExit(f"MISSING: {tune_dir} has no manifest; build it first")
+    if manifest["config"]["model"]["name"] != model:
+        raise SystemExit(
+            f"generate: {adapter} tunes {manifest['config']['model']['name']!r}, "
+            f"not {model!r}"
+        )
+    return tune_dir, int(parts[8]), manifest["config"]["recipe"]["name"]
 
 
 def image_png(path: Path, short_edge: int | None) -> bytes:

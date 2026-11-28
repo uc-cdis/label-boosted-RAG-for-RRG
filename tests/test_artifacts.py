@@ -106,6 +106,20 @@ def test_weights_resolve_refuses_a_file_listed_absent(tmp_path, monkeypatch):
         weights.resolve("m", models_root=tmp_path)
 
 
+def test_artifact_record_only_checks_and_records_the_named_outputs(tmp_path):
+    def build(out):
+        for step in ("1", "2"):
+            (out / "checkpoints" / step).mkdir(parents=True)
+            (out / "checkpoints" / step / "w.bin").write_bytes(step.encode())
+
+    final = artifacts.publish("t", {}, {}, build, shared_root=tmp_path)
+    (final / "checkpoints" / "1" / "w.bin").write_bytes(b"changed")  # not read
+    record = artifacts.artifact_record(final, only=["checkpoints/2/w.bin"])
+    assert list(record["outputs"]) == ["checkpoints/2/w.bin"]
+    with pytest.raises(SystemExit, match="MISSING"):
+        artifacts.artifact_record(final, only=["checkpoints/3/w.bin"])
+
+
 def test_artifact_record_checks_outputs(tmp_path):
     final = artifacts.publish("a", {"k": 1}, {}, _build("v1"), shared_root=tmp_path)
     record = artifacts.artifact_record(final)

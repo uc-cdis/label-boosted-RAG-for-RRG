@@ -143,15 +143,30 @@ def raise_on_sigterm() -> None:
 
 @contextlib.contextmanager
 def vllm_server(
-    served_name: str, model_dir: Path, image: dict, serve_args: list[str]
+    served_name: str,
+    model_dir: Path,
+    image: dict,
+    serve_args: list[str],
+    lora: tuple[str, Path] | None = None,
 ) -> Iterator[dict]:
-    """Yield the server's URLs, vLLM version, devices and GPU models while it runs."""
+    """Yield the server's URLs, vLLM version, devices and GPU models while it runs.
+    ``lora``: (name, dir) of a PEFT LoRA adapter served next to the model; requests
+    ask for that name."""
     raise_on_sigterm()
     devices = gpu_devices()
     port = _free_port()
     name = f"labrag-{os.environ.get('SLURM_JOB_ID', 'local')}-{port}"
     cache = paths.RUN_ROOT / "vllm-cache"
     cache.mkdir(parents=True, exist_ok=True)
+    mounts, lora_args = [], []
+    if lora:
+        name_, adapter = lora
+        rank = json.loads((adapter / "adapter_config.json").read_text())["r"]
+        mounts = ["-v", f"{adapter}:{adapter}:ro"]
+        lora_args = [
+            "--enable-lora", "--max-lora-rank", str(rank),
+            "--lora-modules", f"{name_}={adapter}",
+        ]  # fmt: skip
     cmd = [
         "docker", "run", "--rm", "--detach", "--name", name,
         "--gpus", f'"device={",".join(devices)}"',
@@ -161,12 +176,14 @@ def vllm_server(
         "-e", "HF_HUB_OFFLINE=1", "-e", "VLLM_NO_USAGE_STATS=1", "-e", "DO_NOT_TRACK=1",
         "-v", f"{model_dir}:{model_dir}:ro",
         "-v", f"{cache}:/cache",
+        *mounts,
         image["ref"],
         str(model_dir),
         "--served-model-name", served_name,
         "--host", "127.0.0.1", "--port", str(port),
         "--tensor-parallel-size", str(len(devices)),
         *serve_args,
+        *lora_args,
     ]  # fmt: skip
     print("starting:", " ".join(cmd), flush=True)
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)

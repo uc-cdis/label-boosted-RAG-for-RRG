@@ -89,13 +89,19 @@ def read_manifest(artifact_dir: Path) -> dict | None:
     return json.loads(path.read_text()) if path.is_file() else None
 
 
-def artifact_record(artifact_dir: Path) -> dict:
+def artifact_record(artifact_dir: Path, only: list[str] | None = None) -> dict:
     """Provenance record of an input artifact, after checking its files' sha256 and
-    that it isn't stale. Stages call this on every artifact they read."""
+    that it isn't stale. Stages call this on every artifact they read; ``only``: the
+    outputs a stage reads, when it reads a few of many (one adapter checkpoint)."""
     manifest = read_manifest(artifact_dir)
     if manifest is None:
         raise SystemExit(f"MISSING: {artifact_dir} has no {MANIFEST}; build it first")
-    for name, sha in manifest["outputs"].items():
+    outputs = manifest["outputs"]
+    if only is not None:
+        if missing := [n for n in only if n not in outputs]:
+            raise SystemExit(f"MISSING: {artifact_dir} has no {missing}")
+        outputs = {n: outputs[n] for n in only}
+    for name, sha in outputs.items():
         if sha256_file(artifact_dir / name) != sha:
             raise SystemExit(f"CHANGED: {artifact_dir / name} differs from {MANIFEST}")
     if reasons := stale_inputs(manifest):
@@ -107,7 +113,7 @@ def artifact_record(artifact_dir: Path) -> dict:
     return {
         "path": str(artifact_dir),
         "commit": manifest["commit"]["sha"],
-        "outputs": manifest["outputs"],
+        "outputs": outputs,
     }
 
 

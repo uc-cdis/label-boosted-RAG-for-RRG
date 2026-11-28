@@ -48,9 +48,11 @@ grpo-thinking: &grpo-thinking
     adam_epsilon: 1.0e-8
     weight_decay: 0.01
     num_train_epochs: 1
-    per_device_train_batch_size: 4  # completions per GPU per optimizer step (a group's worth)
-    gradient_accumulation_steps: 1
-    steps_per_generation: 4
+    # 4 completions per GPU per optimizer step (a group's worth), one per forward pass:
+    # with trl.patch's trim, no forward pays for another completion's padding
+    per_device_train_batch_size: 1
+    gradient_accumulation_steps: 4
+    steps_per_generation: 16  # 16 completions per GPU per rollout round = 4 optimizer steps
     bf16: true
     gradient_checkpointing: true
     gradient_checkpointing_kwargs: {use_reentrant: false}
@@ -86,7 +88,7 @@ grpo-thinking-smoke:
     <<: *grpo
     max_steps: 2
     warmup_steps: 0
-    steps_per_generation: 1
+    steps_per_generation: 4  # one optimizer step per round: step 2 = 2nd iteration
     save_steps: 1
 
 # Control: does TRL's sequence-level importance weight (exp of the summed per-token

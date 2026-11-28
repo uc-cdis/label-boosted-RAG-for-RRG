@@ -1,4 +1,4 @@
-# GRPO trainer: TRL's GRPOTrainer (trl.patch: CXRMate-2's unscaled advantage) with PEFT
+# GRPO trainer: TRL's GRPOTrainer (trl.patch: CXRMate-2's unscaled advantage, padding trim) with PEFT
 # LoRA and vLLM colocated for the rollouts, on the pinned vLLM image (configs/
 # containers.yaml), so rollouts run the vLLM generate serves with. requirements.txt
 # adds to its env without changing any package it has. reports.py: labrag's, so the

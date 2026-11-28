@@ -9,7 +9,9 @@ CXRMate-2 trained by its own recipe. Recipes: [configs/tuning.yaml](../configs/t
 - `grpo`: TRL's GRPOTrainer with PEFT LoRA, vLLM colocated for the rollouts, on the
   pinned vLLM image ([grpo/Dockerfile](grpo/Dockerfile)). [grpo/trl.patch](grpo/trl.patch)
   adds `normalize_then_sum_unscaled`: CXRMate-2's advantage (each reward z-scored
-  within its group, weighted, summed, not rescaled over the batch). The reward scores
+  within its group, weighted, summed, not rescaled over the batch), and makes each
+  forward pass drop the columns that are padding in all its rows (TRL pads every
+  completion to the generation batch's longest). The reward scores
   the report after the thinking exactly as evaluate does (`src/labrag/reports.py`,
   copied into the image).
 - `grpo-reward`: CXRMate-2's four rewards (RaTEScore, CXR-BERT, BERTScore, repeated

@@ -102,7 +102,11 @@ for r in rows:
     r["image"] = str(WORK / r["image"])
 dataset = Dataset.from_list(rows).cast_column("image", Image())
 
-processor = AutoProcessor.from_pretrained(config["model"])
+# Left padding, as TRL's own default processor: TRL left-pads the prompt ids, and the
+# image-token mask comes from this processor, so other sides misplace the image.
+processor = AutoProcessor.from_pretrained(
+    config["model"], padding_side="left", truncation_side="left"
+)
 model = AutoModelForImageTextToText.from_pretrained(
     config["model"], dtype=torch.bfloat16, attn_implementation="sdpa"
 )

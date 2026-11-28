@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # GRPO with thinking, labrag pilot: the labrag core cell's train prompts (as
 # grpo-smoke.sh; skipped once built), then 6,000 studies trained on one node's 4 GPUs
-# (configs/tuning.yaml grpo-thinking-pilot, ~48 h) on kg35-nvl04: kg35-nvl01 stays free
-# for the dev lease. Its checkpoints are scored on val afterwards.
+# (configs/tuning.yaml grpo-thinking-pilot, ~48 h) on kg35-nvl01, whose live log (the
+# per-step train rewards) is readable. Its checkpoints are scored on val afterwards.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,6 +22,6 @@ for dataset in chexpertplus mimic rexgradient; do
   dep+=":$j"
   prompts+=" train/$dataset/$JOINT/$MIL/$PSC"
 done
-j=$(s -d afterok$dep -w kg35-nvl04 --gres=gpu:4 --cpus-per-task=144 --mem=512G -- labrag tune --prompts$prompts --config grpo-thinking-pilot)
+j=$(s -d afterok$dep -w kg35-nvl01 --gres=gpu:4 --cpus-per-task=144 --mem=512G -- labrag tune --prompts$prompts --config grpo-thinking-pilot)
 ids+=" tune $j"
 echo "$ids"

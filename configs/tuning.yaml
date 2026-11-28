@@ -16,7 +16,9 @@
 # cells' test generations) with Qwen's thinking settings minus the presence penalty
 # (upstream: T 1, no top-p/top-k, greedy at test); 8,192 completion tokens (0.1-0.2% of frozen val thinking runs longer),
 # truncated rollouts masked (upstream masked invalid ones); vLLM colocated on every
-# training GPU, asleep while it trains; 4 groups per GPU per generation round.
+# training GPU, asleep while it trains; 4 groups per GPU per generation round; the
+# vLLM-trainer mismatch corrected per token, each ratio truncated at 3 (TIS, Yao et al.
+# 2025; TRL's default sequence ratio, over ~3k-token completions, weighted them unevenly).
 grpo-thinking: &grpo-thinking
   model: qwen3.5-27b-vision
   sampling: qwen3.5-thinking-32k-no-penalty
@@ -35,6 +37,7 @@ grpo-thinking: &grpo-thinking
     loss_type: dapo
     multi_objective_aggregation: normalize_then_sum_unscaled
     mask_truncated_completions: true
+    vllm_importance_sampling_mode: token_truncate  # vllm_importance_sampling_clip_max 3
     max_completion_length: 8192
     learning_rate: 1.0e-5
     lr_scheduler_type: constant_with_warmup
@@ -94,4 +97,4 @@ grpo-thinking-is-token-truncate:
   <<: *is-control
   grpo:
     <<: *is-grpo
-    vllm_importance_sampling_mode: token_truncate  # each token's ratio clamped at 3
+    vllm_importance_sampling_mode: token_truncate

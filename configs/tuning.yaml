@@ -68,6 +68,16 @@ grpo-thinking: &grpo-thinking
     seed: 20261127
     dataloader_num_workers: 2
 
+# Pilot (labrag prompts): does val reward rise, and by when? 6,000 studies = 4,500
+# steps on one node's 4 GPUs (~48 h); a checkpoint every 500 steps, the first at the
+# end of warmup.
+grpo-thinking-pilot:
+  <<: *grpo-thinking
+  studies: {n: 6000, seed: 20261128}
+  grpo:
+    <<: *grpo
+    save_steps: 500
+
 # The same, 8 studies, 2 optimizer steps, a checkpoint each: does it run.
 grpo-thinking-smoke:
   <<: *grpo-thinking

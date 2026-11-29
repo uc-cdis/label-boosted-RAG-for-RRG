@@ -114,11 +114,25 @@ grpo-thinking-is-token-truncate:
 # Overfit check: can the recipe raise its own reward at all? 16 studies = one rollout
 # round, so every round samples the same prompts (round rewards compare directly);
 # 40 epochs = 40 rounds, 480 steps, no warmup; one checkpoint at the end.
-grpo-thinking-overfit:
+grpo-thinking-overfit: &overfit
   <<: *grpo-thinking
   studies: {n: 16, seed: 20261129}
-  grpo:
+  grpo: &overfit-grpo
     <<: *grpo
     num_train_epochs: 40
     warmup_steps: 0
     save_steps: 480
+
+# The same at higher learning rates: how fast can the reward rise, and where does it
+# turn unstable (KL, entropy)?
+grpo-thinking-overfit-lr3e-5:
+  <<: *overfit
+  grpo:
+    <<: *overfit-grpo
+    learning_rate: 3.0e-5
+
+grpo-thinking-overfit-lr1e-4:
+  <<: *overfit
+  grpo:
+    <<: *overfit-grpo
+    learning_rate: 1.0e-4

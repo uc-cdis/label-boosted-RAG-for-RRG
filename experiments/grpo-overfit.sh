@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # GRPO with thinking, overfit check: the labrag core cell's train prompts (as
 # grpo-pilot.sh; skipped once built), then the pilot's recipe on 16 studies for 40
-# epochs on kg35-nvl04's 4 GPUs (configs/tuning.yaml grpo-thinking-overfit, ~3-4 h): does
-# the train reward rise when every round repeats the same prompts?
+# epochs on kg35-nvl04's 4 GPUs (configs/tuning.yaml grpo-thinking-overfit, ~3-4 h):
+# does the train reward rise when every round repeats the same prompts?
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

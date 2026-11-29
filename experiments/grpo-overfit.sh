@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # GRPO with thinking, overfit check: the labrag core cell's train prompts (as
 # grpo-pilot.sh; skipped once built), then the pilot's recipe on 16 studies for 40
-# epochs on one node's 4 GPUs (configs/tuning.yaml grpo-thinking-overfit, ~3-4 h): does
+# epochs on kg35-nvl04's 4 GPUs (configs/tuning.yaml grpo-thinking-overfit, ~3-4 h): does
 # the train reward rise when every round repeats the same prompts?
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -22,6 +22,6 @@ for dataset in chexpertplus mimic rexgradient; do
   dep+=":$j"
   prompts+=" train/$dataset/$JOINT/$MIL/$PSC"
 done
-j=$(s -d afterok$dep --exclude kg35-nvl01 --gres=gpu:4 --cpus-per-task=144 --mem=512G -- labrag tune --prompts$prompts --config grpo-thinking-overfit)
+j=$(s -d afterok$dep -w kg35-nvl04 --gres=gpu:4 --cpus-per-task=144 --mem=512G -- labrag tune --prompts$prompts --config grpo-thinking-overfit)
 ids+=" tune $j"
 echo "$ids"

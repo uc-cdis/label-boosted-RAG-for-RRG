@@ -119,8 +119,8 @@ def artifact_record(artifact_dir: Path, only: list[str] | None = None) -> dict:
 
 def stale_inputs(manifest: dict) -> list[str]:
     """Why an artifact's recorded inputs no longer hold (empty: they all do): an
-    upstream artifact's outputs (sha256) changed, or a model's files are no longer
-    pinned in configs/weights.yaml. Reads manifests and config only, no hashing."""
+    upstream output it recorded (sha256) changed or is gone, or a model's files are no
+    longer pinned in configs/weights.yaml. Reads manifests and config, no hashing."""
     from labrag import weights  # imported here: weights imports this module
 
     pins = None
@@ -130,7 +130,9 @@ def stale_inputs(manifest: dict) -> list[str]:
             upstream = read_manifest(Path(record["path"]))
             if upstream is None:
                 reasons.append(f"{record['path']} is gone")
-            elif upstream["outputs"] != record["outputs"]:
+            # only the recorded outputs: a record may name a few (one checkpoint)
+            elif any(upstream["outputs"].get(n) != sha
+                     for n, sha in record["outputs"].items()):  # fmt: skip
                 reasons.append(f"{record['path']} has other outputs now")
         else:
             pins = pins or weights.load_config()

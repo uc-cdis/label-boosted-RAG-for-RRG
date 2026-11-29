@@ -120,6 +120,37 @@ def test_artifact_record_only_checks_and_records_the_named_outputs(tmp_path):
         artifacts.artifact_record(final, only=["checkpoints/3/w.bin"])
 
 
+def _checkpoints(*steps, changed=None):
+    def build(out):
+        for step in steps:
+            (out / "checkpoints" / step).mkdir(parents=True)
+            text = "new" if step == changed else step
+            (out / "checkpoints" / step / "w.bin").write_text(text)
+
+    return build
+
+
+def test_downstream_of_one_checkpoint_is_stale_only_if_that_checkpoint_changes(
+    tmp_path,
+):
+    up = artifacts.publish("t", {}, {}, _checkpoints("1", "2"), shared_root=tmp_path)
+    inputs = {"adapter": artifacts.artifact_record(up, only=["checkpoints/2/w.bin"])}
+    artifacts.publish("g", {}, inputs, _build("g"), shared_root=tmp_path)
+    assert artifacts.is_built("g", {}, shared_root=tmp_path)
+    # the tune finishing later: more checkpoints, the read one byte-identical
+    artifacts.publish("t", {}, {}, _checkpoints("1", "2", "3"), shared_root=tmp_path,
+                      overwrite=True)  # fmt: skip
+    assert artifacts.is_built("g", {}, shared_root=tmp_path)
+    artifacts.publish("t", {}, {}, _checkpoints("1", "2", changed="2"),
+                      shared_root=tmp_path, overwrite=True)  # fmt: skip
+    with pytest.raises(SystemExit, match="t has other outputs"):
+        artifacts.is_built("g", {}, shared_root=tmp_path)
+    artifacts.publish("t", {}, {}, _checkpoints("1"), shared_root=tmp_path,
+                      overwrite=True)  # fmt: skip
+    with pytest.raises(SystemExit, match="t has other outputs"):
+        artifacts.is_built("g", {}, shared_root=tmp_path)
+
+
 def test_artifact_record_checks_outputs(tmp_path):
     final = artifacts.publish("a", {"k": 1}, {}, _build("v1"), shared_root=tmp_path)
     record = artifacts.artifact_record(final)

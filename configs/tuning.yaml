@@ -110,3 +110,15 @@ grpo-thinking-is-token-truncate:
   grpo:
     <<: *is-grpo
     vllm_importance_sampling_mode: token_truncate
+
+# Overfit check: can the recipe raise its own reward at all? 16 studies = one rollout
+# round, so every round samples the same prompts (round rewards compare directly);
+# 40 epochs = 40 rounds, 480 steps, no warmup; one checkpoint at the end.
+grpo-thinking-overfit:
+  <<: *grpo-thinking
+  studies: {n: 16, seed: 20261129}
+  grpo:
+    <<: *grpo
+    num_train_epochs: 40
+    warmup_steps: 0
+    save_steps: 480

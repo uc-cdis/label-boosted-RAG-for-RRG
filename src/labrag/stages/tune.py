@@ -40,7 +40,7 @@ from labrag.prompts import clean_report, joint_example
 from labrag.stages.generate import image_png
 
 COMPOSE_FILE = paths.REPO_ROOT / "tuning" / "compose.yaml"
-TRAINER = "grpo"  # the trainer's service: GRPO (its entrypoint) and SFT
+TRAINER = "trainer"  # GRPO (its entrypoint) and SFT
 SERVICES = {"grpo": (TRAINER, "grpo-reward"), "sft": (TRAINER,)}
 SFT_SCRIPT = "/opt/labrag/sft.py"
 REWARD_PORT = 8000  # compose.yaml's grpo-reward command

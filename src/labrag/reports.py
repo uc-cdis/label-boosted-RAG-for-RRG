@@ -1,5 +1,5 @@
 """Generated reports as the metrics score them: whitespace collapsed, section headers
-removed. Standard library only: the GRPO trainer image copies this file, so its reward
+removed. Standard library only: the tuning trainer image copies this file, so its reward
 scores exactly the text evaluate scores."""
 
 import re

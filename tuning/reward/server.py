@@ -1,4 +1,4 @@
-"""CXRMate-2's GRPO rewards over HTTP, for the trainer in the grpo image.
+"""CXRMate-2's GRPO rewards over HTTP, for the GRPO trainer (the trainer image).
 
 The rewards are upstream's (rewards.py and RaTEScore, unpatched), built and called as
 stages_cxrmate2_grpo.py's post_prepare and advantages do (non-FSDP path): RaTEScore per

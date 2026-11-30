@@ -1,9 +1,9 @@
-# LLM fine-tuning: the GRPO trainer and its reward service, each in its own image
-# (tuning/README.md). The tune stage builds and runs them:
+# LLM fine-tuning: the trainer (SFT and GRPO) and GRPO's reward service, each in its own
+# image (tuning/README.md). The tune stage builds and runs them:
 #
 #   docker compose -f tuning/compose.yaml build
 #   docker compose -f tuning/compose.yaml run --rm -v <work>:/work --user <uid>:<gid> \
-#     -e OMP_NUM_THREADS=<n> grpo /work
+#     -e OMP_NUM_THREADS=<n> trainer /work
 #
 # Images are tagged with the commit (LABRAG_COMMIT; "dev" by hand); each job is its own
 # compose project. No outside network: weights come from /models (read-only); only the
@@ -25,13 +25,13 @@ networks:
     internal: true
 
 services:
-  # TRL GRPO on every GPU of the job (CUDA_VISIBLE_DEVICES, host indices): one DDP
-  # process each, vLLM colocated. Compile caches stay in the container; USER for getpass
+  # TRL on every GPU of the job (CUDA_VISIBLE_DEVICES, host indices): one DDP process
+  # each; GRPO (the entrypoint) with vLLM colocated, or SFT (sft.py as the entrypoint). Compile caches stay in the container; USER for getpass
   # (the uid has no passwd entry).
-  grpo:
-    image: labrag/grpo:${LABRAG_COMMIT:-dev}
+  trainer:
+    image: labrag/trainer:${LABRAG_COMMIT:-dev}
     build:
-      context: grpo
+      context: trainer
       additional_contexts:
         labrag: ../src/labrag
     init: true  # PID 1 ignores a SIGTERM it has no handler for: the init passes it on

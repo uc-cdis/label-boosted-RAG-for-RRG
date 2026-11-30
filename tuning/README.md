@@ -6,14 +6,14 @@ LaB-RAG can be compared with CXRMate-2 trained the same way. Recipes: [configs/t
 (which upstream settings we keep and which differ, and why).
 
 ## Services
-- `grpo`: TRL's GRPOTrainer with PEFT LoRA, vLLM colocated for the rollouts, on the
-  pinned vLLM image ([grpo/Dockerfile](grpo/Dockerfile)). [grpo/trl.patch](grpo/trl.patch)
-  adds `normalize_then_sum_unscaled`: CXRMate-2's advantage (each reward z-scored
+- `trainer`: TRL's GRPOTrainer with PEFT LoRA, vLLM colocated for the rollouts, on the
+  pinned vLLM image ([trainer/Dockerfile](trainer/Dockerfile)).
+  [trainer/trl.patch](trainer/trl.patch) adds `normalize_then_sum_unscaled`: CXRMate-2's advantage (each reward z-scored
   within its group, weighted, summed, not rescaled over the batch), and makes each
   forward pass drop the columns that are padding in all its rows (TRL pads every
   completion to the generation batch's longest). The reward scores
   the report after the thinking exactly as evaluate does (`src/labrag/reports.py`,
-  copied into the image). The same image runs SFT: [grpo/sft.py](grpo/sft.py), TRL's
+  copied into the image). The same image runs SFT: [trainer/sft.py](trainer/sft.py), TRL's
   SFTTrainer, the loss on the study's own report after its prompt (no reward service).
 - `grpo-reward`: CXRMate-2's four rewards (RaTEScore, CXR-BERT, BERTScore, repeated
   3-grams) from upstream's own `rewards.py` and RaTEScore, unpatched, in CXRMate-2's
@@ -24,7 +24,7 @@ LaB-RAG can be compared with CXRMate-2 trained the same way. Recipes: [configs/t
 `labrag tune --prompts <train prompt artifacts> --config <recipe>` checks the inputs
 (weights by sha256), writes each study's image as generate sends it and the prompts to
 node-local disk, builds both images from the checkout (tagged with the commit), runs
-the trainer on every GPU of the job (one process each, [grpo/launch.py](grpo/launch.py))
+the trainer on every GPU of the job (one process each, [trainer/launch.py](trainer/launch.py))
 and publishes the adapter checkpoints to
 `adapters/train/<datasets>/<section>/<condition>/<prompt>/<model>.<recipe>/`.
 Containers need Docker, so they run in Slurm jobs, never in the dev container.

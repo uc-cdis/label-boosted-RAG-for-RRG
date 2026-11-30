@@ -1,7 +1,7 @@
 """GRPO with LoRA on a vision LLM, CXRMate-2's reward, TRL's GRPOTrainer.
 
-Run as ``run.py /work`` on the job's GPUs: re-launches itself under accelerate, one
-process per visible GPU (DDP; each holds the frozen model), vLLM colocated on each.
+Run as ``run.py /work`` on the job's GPUs: one process per GPU (launch.py; DDP, each
+holds the frozen model), vLLM colocated on each.
 /work holds:
 - config.json: model (dir under /models), lora (peft.LoraConfig kwargs), grpo
   (GRPOConfig kwargs), reward_url, reward_weights {ratescore, cxrbert, bertscore, arn};
@@ -19,28 +19,16 @@ each per group and sums them with the weights, unscaled (trl.patch), as upstream
 """
 
 import json
-import subprocess
 import sys
 import urllib.request
 from pathlib import Path
 
-WORKER = (
-    "--worker"  # a training process (accelerate's single-process launch sets no rank)
-)
+from launch import as_workers
+
+as_workers(__file__)
+
 WORK = Path(sys.argv[-1])
 REWARDS = ("ratescore", "cxrbert", "bertscore", "arn")  # upstream's order
-
-if sys.argv[1:] != [WORKER, str(WORK)]:  # the launcher: one process per GPU
-    import torch
-
-    n = torch.cuda.device_count()
-    cmd = [
-        "accelerate", "launch", "--num_processes", str(n), "--num_machines", "1",
-        "--mixed_precision", "bf16", "--dynamo_backend", "no",
-        __file__, WORKER, str(WORK),
-    ]  # fmt: skip
-    print("launching:", " ".join(cmd), flush=True)
-    sys.exit(subprocess.run(cmd).returncode)
 
 import torch  # noqa: E402
 from datasets import Dataset, Image  # noqa: E402

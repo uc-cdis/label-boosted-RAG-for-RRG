@@ -733,7 +733,7 @@ def run(
             return [radgraph_sides.sided(n, detail.get((study_id, n))) for n in shown]
 
         reports = (
-            ("Findings: " + corpus.findings + " Impression: " + corpus.impression)
+            prompts.joint_example(corpus.findings, corpus.impression)
             if joint
             else corpus[section]
         ).to_numpy()

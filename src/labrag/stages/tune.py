@@ -1,4 +1,5 @@
-"""Stage ``tune``: a LoRA adapter for a generator, GRPO with CXRMate-2's reward.
+"""Stage ``tune``: a LoRA adapter for a generator, by SFT on the reports or GRPO with
+CXRMate-2's reward (the recipe's ``sft`` or ``grpo`` settings).
 
 Writes ``adapters/train/<datasets>/<section>/<condition>/<prompt>/<model>.<config>/``
 (datasets joined by ``-``, the prompt artifacts' path otherwise, as generations' depth):
@@ -10,12 +11,15 @@ clip ratios, lengths).
 train), the same section, condition and prompt version; their train targets are the
 studies (``configs/tuning.yaml``'s ``studies``: all, or n drawn with the seed), each
 with its prompt, its reference and its image prepared as generate sends it (the model
-entry's short_edge, PNG bytes of generate.image_png).
+entry's short_edge, PNG bytes of generate.image_png). SFT's target is the study's own
+report as the prompts' examples show reports (prompts.joint_example, clean_report),
+from the dataset's adapter.
 
 The trainer and the reward service are tuning/compose.yaml's services, built from this
 checkout and tagged with the commit: TRL's GRPOTrainer on every GPU of the job (DDP,
-vLLM colocated), CXRMate-2's rewards next to it. Work happens on node-local disk; the
-artifact is published once at the end. No resume across jobs.
+vLLM colocated), CXRMate-2's rewards next to it; SFT runs TRL's SFTTrainer from the
+trainer's image alone. Work happens on node-local disk; the artifact is published once
+at the end. No resume across jobs.
 """
 
 import concurrent.futures
@@ -31,10 +35,14 @@ from pathlib import Path
 import yaml
 
 from labrag import artifacts, paths, serving, weights
+from labrag.data import DATASETS, JOINT, add_joint
+from labrag.prompts import clean_report, joint_example
 from labrag.stages.generate import image_png
 
 COMPOSE_FILE = paths.REPO_ROOT / "tuning" / "compose.yaml"
-SERVICES = ("grpo", "grpo-reward")
+TRAINER = "grpo"  # the trainer's service: GRPO (its entrypoint) and SFT
+SERVICES = {"grpo": (TRAINER, "grpo-reward"), "sft": (TRAINER,)}
+SFT_SCRIPT = "/opt/labrag/sft.py"
 REWARD_PORT = 8000  # compose.yaml's grpo-reward command
 # what the reward service loads: upstream's models by hub id (server.py) + the ARN
 # tokenizer
@@ -53,6 +61,8 @@ def load_config() -> dict:
 
 def run(prompts: list[str], config: str, overwrite: bool = False) -> Path:
     recipe = load_config()[config]
+    method = "sft" if "sft" in recipe else "grpo"
+    services = SERVICES[method]
     model_cfg = serving.load_config("models")[recipe["model"]]
     sampling = serving.load_config("sampling")[recipe["sampling"]]
     rels = [p.strip("/").removeprefix("prompts/") for p in prompts]
@@ -79,7 +89,7 @@ def run(prompts: list[str], config: str, overwrite: bool = False) -> Path:
         "model": {"name": recipe["model"], **model_cfg},
         "sampling": {"name": recipe["sampling"], **sampling},
         "image": {"short_edge": model_cfg["vision"]["short_edge"], "as": "generate"},
-        "images": image_sources(),
+        "images": image_sources(services),
     }
     if artifacts.is_built(rel, config_record, overwrite):
         return paths.SHARED_ROOT / rel
@@ -91,12 +101,15 @@ def run(prompts: list[str], config: str, overwrite: bool = False) -> Path:
         prompt_dir = paths.SHARED_ROOT / "prompts" / r
         inputs["prompts"][r] = artifacts.artifact_record(prompt_dir)
         with gzip.open(prompt_dir / "prompts.jsonl.gz", "rt") as f:
-            rows += [x for line in f if (x := json.loads(line))["set"] == "train"]
+            train = [x for line in f if (x := json.loads(line))["set"] == "train"]
+        if method == "sft":
+            add_targets(train, r.split("/")[1], section)
+        rows += train
     if recipe["studies"]:
         rng = random.Random(recipe["studies"]["seed"])
         rows = rng.sample(rows, recipe["studies"]["n"])
     model_dir, inputs["weights"]["model"] = weights.resolve(model_cfg["weights"])
-    for name in REWARD_WEIGHTS:
+    for name in REWARD_WEIGHTS if method == "grpo" else ():
         inputs["weights"][name] = weights.resolve(name)[1]
     missing = [x["image"] for x in rows if not (paths.CXR_ROOT / x["image"]).is_file()]
     if missing:
@@ -104,7 +117,7 @@ def run(prompts: list[str], config: str, overwrite: bool = False) -> Path:
     devices = serving.gpu_devices()
 
     def build(out: Path) -> dict:
-        images = build_images()
+        images = build_images(services)
         serving.raise_on_sigterm()
         ncpu = int(
             os.environ.get("SLURM_CPUS_PER_TASK") or len(os.sched_getaffinity(0))
@@ -114,46 +127,68 @@ def run(prompts: list[str], config: str, overwrite: bool = False) -> Path:
             dir=paths.RUN_ROOT, prefix="labrag-tune-"
         ) as work:
             work = Path(work)
-            write_inputs(work, rows, model_cfg["vision"]["short_edge"], ncpu)
-            grpo = {
-                **recipe["grpo"],
-                **params,
-                "chat_template_kwargs": sampling["chat_template_kwargs"],
+            write_inputs(work, rows, model_cfg["vision"]["short_edge"], ncpu, method)
+            trainer = {
+                "model": f"/models/{model_dir.relative_to(paths.MODELS_ROOT)}",
+                "lora": recipe["lora"],
             }
-            # vLLM's own sampling parameters go in generation_kwargs
-            grpo["generation_kwargs"] = {
-                "presence_penalty": grpo.pop("presence_penalty")
-            }
-            (work / "config.json").write_text(
-                json.dumps(
-                    {
-                        "model": f"/models/{model_dir.relative_to(paths.MODELS_ROOT)}",
-                        "lora": recipe["lora"],
-                        "grpo": grpo,
-                        "reward_url": f"http://grpo-reward:{REWARD_PORT}",
-                        "reward_weights": recipe["reward_weights"],
-                    },
-                    indent=2,
-                )
-            )
+            if method == "sft":
+                trainer["sft"] = recipe["sft"]
+                trainer["chat_template_kwargs"] = sampling["chat_template_kwargs"]
+                # the trainer's image alone, SFT's script as its entrypoint
+                run_args = ["--no-deps", "--entrypoint", "python3", TRAINER, SFT_SCRIPT]
+            else:
+                grpo = {
+                    **recipe["grpo"],
+                    **params,
+                    "chat_template_kwargs": sampling["chat_template_kwargs"],
+                }
+                # vLLM's own sampling parameters go in generation_kwargs
+                grpo["generation_kwargs"] = {
+                    "presence_penalty": grpo.pop("presence_penalty")
+                }
+                trainer["grpo"] = grpo
+                trainer["reward_url"] = f"http://grpo-reward:{REWARD_PORT}"
+                trainer["reward_weights"] = recipe["reward_weights"]
+                run_args = [TRAINER]
+            (work / "config.json").write_text(json.dumps(trainer, indent=2))
             try:
                 compose(
                     "run", "--rm", "--no-TTY", "--pull", "never",
                     "--user", f"{os.getuid()}:{os.getgid()}",
                     "--volume", f"{work}:/work",
                     "--env", f"OMP_NUM_THREADS={max(1, ncpu // (2 * len(devices)))}",
-                    "grpo", "/work",
+                    *run_args, "/work",
                     tag=images["tag"],
                 )  # fmt: skip
             finally:
-                compose("logs", "grpo-reward", tag=images["tag"], check=False)
+                if method == "grpo":
+                    compose("logs", "grpo-reward", tag=images["tag"], check=False)
                 compose("down", "--timeout", "30", tag=images["tag"], check=False)
             return publish_outputs(work / "out", out, images, len(rows), devices)
 
     return artifacts.publish(rel, config_record, inputs, build, overwrite)
 
 
-def write_inputs(work: Path, rows: list[dict], short_edge: int, ncpu: int) -> None:
+def add_targets(rows: list[dict], dataset: str, section: str) -> None:
+    """Each train row's SFT target: its report as the prompts' examples show reports
+    (build-prompts), checked against the row's reference (the same text)."""
+    if section != JOINT:
+        for r in rows:
+            r["target"] = clean_report(r["reference"])
+        return
+    studies = add_joint(DATASETS[dataset].load_studies(paths.CXR_ROOT))
+    studies = studies.set_index("study_id").loc[[r["study_id"] for r in rows]]
+    texts = joint_example(studies.findings, studies.impression)
+    for r, text, joint in zip(rows, texts, studies[JOINT]):
+        if clean_report(joint) != clean_report(r["reference"]):
+            raise SystemExit(f"tune: {dataset} {r['study_id']}: report != reference")
+        r["target"] = clean_report(text)
+
+
+def write_inputs(
+    work: Path, rows: list[dict], short_edge: int, ncpu: int, method: str
+) -> None:
     """train.jsonl and images/<i>.png (generate's bytes) under ``work``."""
     (work / "images").mkdir()
 
@@ -169,8 +204,11 @@ def write_inputs(work: Path, rows: list[dict], short_edge: int, ncpu: int) -> No
                 "study_id": r["study_id"],
                 "prompt": r["messages"],
                 "image": f"images/{i}.png",
-                "reference": r["reference"],
             }
+            if method == "sft":
+                record["completion"] = r["target"]
+            else:
+                record["reference"] = r["reference"]
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
@@ -206,14 +244,14 @@ def compose_service(name: str) -> dict:
     return yaml.safe_load(COMPOSE_FILE.read_text())["services"][name]
 
 
-def image_sources() -> dict:
+def image_sources(services: tuple[str, ...]) -> dict:
     """The git ids each image is built from (and the compose file it runs by)."""
     out = {
         "compose_blob": _git(
             "rev-parse", f"HEAD:{COMPOSE_FILE.relative_to(paths.REPO_ROOT)}"
         )
     }
-    for name in SERVICES:
+    for name in services:
         context = COMPOSE_FILE.parent / compose_service(name)["build"]["context"]
         out[name] = _git(
             "rev-parse", f"HEAD:{context.resolve().relative_to(paths.REPO_ROOT)}"
@@ -223,8 +261,8 @@ def image_sources() -> dict:
     return out
 
 
-def build_images() -> dict:
-    """Build both images from this checkout; their tag and image ids."""
+def build_images(services: tuple[str, ...]) -> dict:
+    """Build the images from this checkout; their tag and image ids."""
     commit = artifacts.git_commit()
     tag = (
         "dev" if commit["dirty"] else commit["sha"]
@@ -232,9 +270,9 @@ def build_images() -> dict:
     paths.RUN_ROOT.mkdir(parents=True, exist_ok=True)
     with open(paths.RUN_ROOT / "docker-build.lock", "w") as lock:  # one build per node
         fcntl.flock(lock, fcntl.LOCK_EX)
-        compose("build", *SERVICES, tag=tag)
+        compose("build", *services, tag=tag)
         ids = {}
-        for name in SERVICES:
+        for name in services:
             ref = f"{compose_service(name)['image'].split(':')[0]}:{tag}"
             ids[name] = serving.image_id(ref)
             if ids[name] is None:

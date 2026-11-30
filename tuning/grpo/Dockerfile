@@ -1,8 +1,9 @@
-# GRPO trainer: TRL's GRPOTrainer (trl.patch: CXRMate-2's unscaled advantage, padding trim) with PEFT
-# LoRA and vLLM colocated for the rollouts, on the pinned vLLM image (configs/
-# containers.yaml), so rollouts run the vLLM generate serves with. requirements.txt
-# adds to its env without changing any package it has. reports.py: labrag's, so the
-# reward scores the text evaluate scores. Build and run it through tuning/compose.yaml.
+# The tuning trainer: TRL's GRPOTrainer (trl.patch: CXRMate-2's unscaled advantage,
+# padding trim; vLLM colocated for the rollouts) and SFTTrainer, both with PEFT LoRA,
+# on the pinned vLLM image (configs/containers.yaml), so rollouts run the vLLM generate
+# serves with. requirements.txt adds to its env without changing any package it has.
+# reports.py: labrag's, so the reward scores the text evaluate scores. Build and run it
+# through tuning/compose.yaml.
 
 FROM vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
 
@@ -23,7 +24,8 @@ COPY trl.patch /opt/labrag/trl.patch
 RUN patch -p1 --forward -d "$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" \
     < /opt/labrag/trl.patch
 COPY --from=labrag reports.py /opt/labrag/reports.py
-# Last, so editing the wrapper doesn't redo the layers above.
-COPY run.py /opt/labrag/run.py
+# Last, so editing the wrappers doesn't redo the layers above. run.py = GRPO (the
+# entrypoint), sft.py = SFT (tune passes it as the entrypoint), launch.py their DDP launch.
+COPY launch.py run.py sft.py /opt/labrag/
 ENV PYTHONPATH=/opt/labrag
 ENTRYPOINT ["python3", "/opt/labrag/run.py"]

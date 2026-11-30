@@ -123,6 +123,12 @@ def text_chars(messages: list[dict]) -> int:
     return n
 
 
+def joint_example(findings, impression):
+    """A Findings+Impression report as the examples show it, before clean_report
+    (strings or pandas Series)."""
+    return "Findings: " + findings + " Impression: " + impression
+
+
 def clean_report(text: str) -> str:
     """Report text as shown in a prompt: every whitespace run becomes one space.
 

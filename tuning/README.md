@@ -1,8 +1,8 @@
 # LLM fine-tuning
 
-A LoRA adapter for the generator (Qwen3.5-27B with the image), trained with GRPO and
-CXRMate-2's reward (Nicolson et al. 2026), so a tuned LaB-RAG can be compared with
-CXRMate-2 trained by its own recipe. Recipes: [configs/tuning.yaml](../configs/tuning.yaml)
+A LoRA adapter for the generator (Qwen3.5-27B with the image), trained by CXRMate-2's
+recipe (Nicolson et al. 2026): SFT on the reports, then GRPO with its reward, so a tuned
+LaB-RAG can be compared with CXRMate-2 trained the same way. Recipes: [configs/tuning.yaml](../configs/tuning.yaml)
 (which upstream settings we keep and which differ, and why).
 
 ## Services
@@ -13,7 +13,8 @@ CXRMate-2 trained by its own recipe. Recipes: [configs/tuning.yaml](../configs/t
   forward pass drop the columns that are padding in all its rows (TRL pads every
   completion to the generation batch's longest). The reward scores
   the report after the thinking exactly as evaluate does (`src/labrag/reports.py`,
-  copied into the image).
+  copied into the image). The same image runs SFT: [grpo/sft.py](grpo/sft.py), TRL's
+  SFTTrainer, the loss on the study's own report after its prompt (no reward service).
 - `grpo-reward`: CXRMate-2's four rewards (RaTEScore, CXR-BERT, BERTScore, repeated
   3-grams) from upstream's own `rewards.py` and RaTEScore, unpatched, in CXRMate-2's
   env ([reward/requirements.txt](reward/requirements.txt)), over HTTP on a network only
@@ -23,7 +24,8 @@ CXRMate-2 trained by its own recipe. Recipes: [configs/tuning.yaml](../configs/t
 `labrag tune --prompts <train prompt artifacts> --config <recipe>` checks the inputs
 (weights by sha256), writes each study's image as generate sends it and the prompts to
 node-local disk, builds both images from the checkout (tagged with the commit), runs
-the trainer on every GPU of the job and publishes the adapter checkpoints to
+the trainer on every GPU of the job (one process each, [grpo/launch.py](grpo/launch.py))
+and publishes the adapter checkpoints to
 `adapters/train/<datasets>/<section>/<condition>/<prompt>/<model>.<recipe>/`.
 Containers need Docker, so they run in Slurm jobs, never in the dev container.
 

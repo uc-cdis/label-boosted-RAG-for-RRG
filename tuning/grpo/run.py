@@ -12,6 +12,8 @@ and gets out/ (GRPOConfig.output_dir): LoRA checkpoints and trainer_state.json.
 
 The reward scores the report after the last </think> as evaluate scores it (reports.py,
 copied from labrag): headers removed, EMPTY if none (thinking cut by the length cap).
+With thinking off the whole completion is the report (the template puts the empty
+thinking block in the prompt).
 The four rewards come from the reward service, once per batch; the trainer z-scores
 each per group and sums them with the weights, unscaled (trl.patch), as upstream.
 """
@@ -49,12 +51,16 @@ from trl import GRPOConfig, GRPOTrainer  # noqa: E402
 
 config = json.loads((WORK / "config.json").read_text())
 THINK_END = "</think>"
+THINKING = config["grpo"]["chat_template_kwargs"]["enable_thinking"]
 
 
 def report_text(completion: list[dict]) -> str:
     """The text the reward scores: the report after the thinking, as evaluate scores."""
     content = completion[0]["content"]
-    report = content.rsplit(THINK_END, 1)[1] if THINK_END in content else ""
+    if not THINKING:
+        report = content
+    else:
+        report = content.rsplit(THINK_END, 1)[1] if THINK_END in content else ""
     return format_joint(report)[0] or EMPTY_REPORT
 
 

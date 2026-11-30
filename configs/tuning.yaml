@@ -136,3 +136,12 @@ grpo-thinking-overfit-lr1e-4:
   grpo:
     <<: *overfit-grpo
     learning_rate: 1.0e-4
+
+# The 3e-5 overfit check with thinking off: does GRPO move the reward faster when the
+# report is the whole completion? Only the sampler's thinking switch differs.
+grpo-no-thinking-overfit-lr3e-5:
+  <<: *overfit
+  sampling: qwen3.5-no-thinking-no-penalty
+  grpo:
+    <<: *overfit-grpo
+    learning_rate: 3.0e-5

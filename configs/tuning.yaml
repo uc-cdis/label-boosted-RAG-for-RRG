@@ -196,3 +196,25 @@ sft-no-thinking-smoke:
     <<: *sft
     warmup_steps: 0
     save_steps: 1
+
+# lr check: the recipe on the same 24,000 studies (3,000 steps on 4 GPUs, cosine over
+# them), a checkpoint every 500 steps, at three learning rates; selection on val picks
+# the lr for the long run.
+sft-no-thinking-lr1e-4: &sft-lr-check
+  <<: *sft-no-thinking
+  studies: {n: 24000, seed: 20261130}
+  sft: &sft-lr-check-sft
+    <<: *sft
+    learning_rate: 1.0e-4
+
+sft-no-thinking-lr5e-5:
+  <<: *sft-lr-check
+  sft:
+    <<: *sft-lr-check-sft
+    learning_rate: 5.0e-5
+
+sft-no-thinking-lr3e-4:
+  <<: *sft-lr-check
+  sft:
+    <<: *sft-lr-check-sft
+    learning_rate: 3.0e-4

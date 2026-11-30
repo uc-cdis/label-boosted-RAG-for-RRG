@@ -40,9 +40,8 @@ from labrag.prompts import clean_report, joint_example
 from labrag.stages.generate import image_png
 
 COMPOSE_FILE = paths.REPO_ROOT / "tuning" / "compose.yaml"
-TRAINER = "trainer"  # GRPO (its entrypoint) and SFT
+TRAINER = "trainer"  # runs /opt/labrag/<method>.py
 SERVICES = {"grpo": (TRAINER, "grpo-reward"), "sft": (TRAINER,)}
-SFT_SCRIPT = "/opt/labrag/sft.py"
 REWARD_PORT = 8000  # compose.yaml's grpo-reward command
 # what the reward service loads: upstream's models by hub id (server.py) + the ARN
 # tokenizer
@@ -135,8 +134,7 @@ def run(prompts: list[str], config: str, overwrite: bool = False) -> Path:
             if method == "sft":
                 trainer["sft"] = recipe["sft"]
                 trainer["chat_template_kwargs"] = sampling["chat_template_kwargs"]
-                # the trainer's image alone, SFT's script as its entrypoint
-                run_args = ["--no-deps", "--entrypoint", "python3", TRAINER, SFT_SCRIPT]
+                run_args = ["--no-deps"]  # no reward service
             else:
                 grpo = {
                     **recipe["grpo"],
@@ -150,7 +148,7 @@ def run(prompts: list[str], config: str, overwrite: bool = False) -> Path:
                 trainer["grpo"] = grpo
                 trainer["reward_url"] = f"http://grpo-reward:{REWARD_PORT}"
                 trainer["reward_weights"] = recipe["reward_weights"]
-                run_args = [TRAINER]
+                run_args = []
             (work / "config.json").write_text(json.dumps(trainer, indent=2))
             try:
                 compose(
@@ -158,7 +156,7 @@ def run(prompts: list[str], config: str, overwrite: bool = False) -> Path:
                     "--user", f"{os.getuid()}:{os.getgid()}",
                     "--volume", f"{work}:/work",
                     "--env", f"OMP_NUM_THREADS={max(1, ncpu // (2 * len(devices)))}",
-                    *run_args, "/work",
+                    *run_args, TRAINER, f"/opt/labrag/{method}.py", "/work",
                     tag=images["tag"],
                 )  # fmt: skip
             finally:

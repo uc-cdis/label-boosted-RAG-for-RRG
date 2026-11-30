@@ -1,6 +1,6 @@
 """GRPO with LoRA on a vision LLM, CXRMate-2's reward, TRL's GRPOTrainer.
 
-Run as ``run.py /work`` on the job's GPUs: one process per GPU (launch.py; DDP, each
+Run as ``grpo.py /work`` on the job's GPUs: one process per GPU (launch.py; DDP, each
 holds the frozen model), vLLM colocated on each.
 /work holds:
 - config.json: model (dir under /models), lora (peft.LoraConfig kwargs), grpo

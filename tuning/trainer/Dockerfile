@@ -24,8 +24,8 @@ COPY trl.patch /opt/labrag/trl.patch
 RUN patch -p1 --forward -d "$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" \
     < /opt/labrag/trl.patch
 COPY --from=labrag reports.py /opt/labrag/reports.py
-# Last, so editing the wrappers doesn't redo the layers above. run.py = GRPO (the
-# entrypoint), sft.py = SFT (tune passes it as the entrypoint), launch.py their DDP launch.
-COPY launch.py run.py sft.py /opt/labrag/
+# Last, so editing the wrappers doesn't redo the layers above. tune names the script:
+# grpo.py or sft.py (launch.py: their DDP launch).
+COPY launch.py grpo.py sft.py /opt/labrag/
 ENV PYTHONPATH=/opt/labrag
-ENTRYPOINT ["python3", "/opt/labrag/run.py"]
+ENTRYPOINT ["python3"]

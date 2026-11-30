@@ -1,5 +1,5 @@
 """SFT with LoRA on a vision LLM: the study's own report as the completion, TRL's
-SFTTrainer (the first stage of CXRMate-2's recipe; GRPO, run.py, follows).
+SFTTrainer (the first stage of CXRMate-2's recipe; GRPO, grpo.py, follows).
 
 Run as ``sft.py /work`` on the job's GPUs: one process per GPU (launch.py; DDP).
 /work holds:

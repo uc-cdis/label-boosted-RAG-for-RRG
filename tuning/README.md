@@ -6,15 +6,16 @@ LaB-RAG can be compared with CXRMate-2 trained the same way. Recipes: [configs/t
 (which upstream settings we keep and which differ, and why).
 
 ## Services
-- `trainer`: TRL's GRPOTrainer with PEFT LoRA, vLLM colocated for the rollouts, on the
-  pinned vLLM image ([trainer/Dockerfile](trainer/Dockerfile)).
-  [trainer/trl.patch](trainer/trl.patch) adds `normalize_then_sum_unscaled`: CXRMate-2's advantage (each reward z-scored
-  within its group, weighted, summed, not rescaled over the batch), and makes each
-  forward pass drop the columns that are padding in all its rows (TRL pads every
-  completion to the generation batch's longest). The reward scores
-  the report after the thinking exactly as evaluate does (`src/labrag/reports.py`,
-  copied into the image). The same image runs SFT: [trainer/sft.py](trainer/sft.py), TRL's
-  SFTTrainer, the loss on the study's own report after its prompt (no reward service).
+- `trainer`: TRL with PEFT LoRA on the pinned vLLM image
+  ([trainer/Dockerfile](trainer/Dockerfile)); tune names the script.
+  [trainer/sft.py](trainer/sft.py): SFTTrainer, the loss on the study's own report after
+  its prompt. [trainer/grpo.py](trainer/grpo.py): GRPOTrainer, vLLM colocated for the
+  rollouts; [trainer/trl.patch](trainer/trl.patch) adds `normalize_then_sum_unscaled`:
+  CXRMate-2's advantage (each reward z-scored within its group, weighted, summed, not
+  rescaled over the batch), and makes each forward pass drop the columns that are
+  padding in all its rows (TRL pads every completion to the generation batch's
+  longest). The reward scores the report after the thinking exactly as evaluate does
+  (`src/labrag/reports.py`, copied into the image).
 - `grpo-reward`: CXRMate-2's four rewards (RaTEScore, CXR-BERT, BERTScore, repeated
   3-grams) from upstream's own `rewards.py` and RaTEScore, unpatched, in CXRMate-2's
   env ([reward/requirements.txt](reward/requirements.txt)), over HTTP on a network only

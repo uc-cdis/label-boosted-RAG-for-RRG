@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # GRPO overfit check with thinking off: the labrag core cell's train prompts (as
 # grpo-pilot.sh; skipped once built), then grpo-overfit.sh's 16 studies x 40 epochs at
-# lr 3e-5 with the thinking switch off (configs/tuning.yaml
+# lr 3e-5 with the thinking switch off, on kg35-nvl04 (configs/tuning.yaml
 # grpo-no-thinking-overfit-lr3e-5; the thinking arm = grpo-overfit-lr.sh's lr3e-5):
 # reward gain per round and per-group reward spread against the thinking arm.
 set -euo pipefail
@@ -23,6 +23,6 @@ for dataset in chexpertplus mimic rexgradient; do
   dep+=":$j"
   prompts+=" train/$dataset/$JOINT/$MIL/$PSC"
 done
-j=$(s -d afterok$dep --gres=gpu:4 --cpus-per-task=144 --mem=512G -- labrag tune --prompts$prompts --config grpo-no-thinking-overfit-lr3e-5)
+j=$(s -d afterok$dep --gres=gpu:4 --cpus-per-task=144 --mem=512G -w kg35-nvl04 -- labrag tune --prompts$prompts --config grpo-no-thinking-overfit-lr3e-5)
 ids+=" tune $j"
 echo "$ids"

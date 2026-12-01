@@ -148,6 +148,21 @@ grpo-no-thinking-overfit-lr3e-5:
     <<: *overfit-grpo
     learning_rate: 3.0e-5
 
+# Pilot with thinking off (labrag prompts), from the frozen model: thinking-off SFT
+# lowered val RaTEScore at every lr and step (sft-lr.sh), so selection keeps step 0.
+# lr 3e-5 (the overfit checks' best arm); completions capped at 512 tokens (frozen
+# thinking-off val reports reach 245; upstream 320), still masked when truncated. 8,000 studies =
+# 6,000 steps on one node's 4 GPUs (~22 h); a checkpoint every 1,000 steps.
+grpo-no-thinking-pilot:
+  <<: *grpo-thinking
+  sampling: qwen3.5-no-thinking-no-penalty
+  studies: {n: 8000, seed: 20261201}
+  grpo:
+    <<: *grpo
+    learning_rate: 3.0e-5
+    max_completion_length: 512
+    save_steps: 1000
+
 # SFT with thinking off, the first stage of CXRMate-2's recipe (external/cxrmate-2
 # config/sft_public.yaml): the study's own report after its prompt, loss on the report
 # only; AdamW at torch's defaults (betas (.9, .999), eps 1e-8, weight decay .01), 500

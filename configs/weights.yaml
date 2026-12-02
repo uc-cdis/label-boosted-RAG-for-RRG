@@ -171,6 +171,24 @@ baseline.cxrmate-2:
     tokenizer.json: ba69779559dee474102786407ff1444214680fdd3d65c2eb270fd92a57034ff2
     tokenizer_config.json: 06bc62c24f6c08efaab291f9d15ef6aa05bf001090662b0af99c048b6de35f74
 
+# What upstream's SFT stages build CXRMate-2's processor and config from (the
+# baseline-tune stage; its weights come from baseline.cxrmate-2): Llama 3.2 3B's
+# tokenizer and config (revision 13afe512, gated) and RAD-DINO-MAIRA-2's image
+# processor and config (revision a6132efb).
+baseline.cxrmate-2.llama-3.2-3b:
+  repo: meta-llama/Llama-3.2-3B
+  files:
+    config.json: 35f063e9f381e8678eea34bc56c3ecef3c6d10149f6b2cbdf27b8ee1bad3073d
+    special_tokens_map.json: cc2e013b7545f183ef03e079a3c91c6f364fa37e4068c512d7dd843e59024535
+    tokenizer.json: 79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4
+    tokenizer_config.json: 8004530facf809ac432114de2a4dcc65fcb632da5ec16d666091aeb6a2ee444a
+
+baseline.cxrmate-2.rad-dino-maira-2:
+  repo: microsoft/rad-dino-maira-2
+  files:
+    config.json: 930a889b911d2ede69421542c5c314e6b0bfa7566969bfa4c5971bdb70e2f1f6
+    preprocessor_config.json: c537fc995c30e2353f07253899618d60e9eae3d5f82473778602c007c6523b56
+
 # The GRPO reward's ARN tokenizer: CXRMate-2's own (upstream calls ARNReward with its
 # processor's tokenizer); the same files as baseline.cxrmate-2's.
 grpo-reward.cxrmate-2-tokenizer:

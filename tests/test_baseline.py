@@ -4,7 +4,7 @@ import json
 import pandas as pd
 
 from labrag import prompts
-from labrag.stages import baseline
+from labrag.stages import baseline, baseline_tune
 
 
 def test_rexgradient_upstream_id_is_the_study_instance_uid():
@@ -65,9 +65,7 @@ def test_write_context_takes_the_labels_and_examples_block_as_the_prompt_shows_t
         f.write(json.dumps({**record, "labels": ["Cardiomegaly"]}) + "\n")
         f.write(json.dumps({**record, "study_id": "pGRDN1_aGRDN3_s4.5", "labels": []}))
     out = tmp_path / "context.jsonl"
-    assert (
-        baseline.write_context(prompt_dir, "cxrmate-2", "rexgradient", out, True) == 2
-    )
+    assert baseline.write_context(prompt_dir, "cxrmate-2", "rexgradient", out) == 2
     rows = [json.loads(line) for line in out.read_text().splitlines()]
     assert rows[0] == {
         "study_id": "1.2.3",
@@ -78,6 +76,56 @@ def test_write_context_takes_the_labels_and_examples_block_as_the_prompt_shows_t
         "Findings: Clear. Impression: Normal.",
     }
     assert rows[1]["labels"] == prompts.NO_POSITIVE
-    baseline.write_context(prompt_dir, "cxrmate-2", "rexgradient", out, False)
-    rows = [json.loads(line) for line in out.read_text().splitlines()]
-    assert rows[1] == {"study_id": "4.5", "labels": None, "retrieved": None}
+    studies = {"pGRDN1_aGRDN3_s4.5"}
+    assert baseline.write_context(prompt_dir, "cxrmate-2", "rexgradient", out, studies)
+    assert [json.loads(line)["study_id"] for line in out.read_text().splitlines()] == [
+        "4.5"
+    ]
+
+
+def test_write_context_gives_no_sections_for_a_no_context_prompt(tmp_path):
+    name = "joint-no-context-negatives-indication-prior-changes-image"
+    messages = prompts.render(
+        prompts.load(name), [], None, indication="Cough.", prior=""
+    )
+    prompt_dir = tmp_path / name
+    prompt_dir.mkdir()
+    record = {"study_id": "pGRDN1_aGRDN3_s4.5", "messages": messages, "labels": []}
+    with gzip.open(prompt_dir / "prompts.jsonl.gz", "wt") as f:
+        f.write(json.dumps(record) + "\n")
+    out = tmp_path / "context.jsonl"
+    assert baseline.write_context(prompt_dir, "cxrmate-2", "rexgradient", out) == 1
+    assert json.loads(out.read_text()) == {
+        "study_id": "4.5",
+        "labels": None,
+        "retrieved": None,
+    }
+
+
+def test_draw_takes_the_same_studies_whatever_the_input_order():
+    pooled = [("mimic", str(i)) for i in range(50)] + [
+        ("rexgradient", "a"),
+        ("rexgradient", "b"),
+    ]
+    drawn = baseline_tune.draw(pooled, 10, 0)
+    assert drawn == baseline_tune.draw(pooled[::-1], 10, 0)
+    assert sum(map(len, drawn.values())) == 10
+
+
+def test_publish_checkpoints_names_them_by_optimizer_steps(tmp_path):
+    trial = tmp_path / "exp" / "cxrmate2" / "sft" / "trial_6"
+    # an epoch of 8 steps, checkpointed at each half: its last step saved twice
+    for d in (
+        "partial_epoch_0_step_3",
+        "partial_epoch_0_step_7",
+        "completed_epoch_0_step_7",
+    ):
+        (trial / d / "resumable").mkdir(parents=True)
+        (trial / d / "resumable" / baseline.CHECKPOINT_FILE).write_text(d)
+    (trial / "train_step.csv").write_text("loss\n")
+    out = tmp_path / "out"
+    assert baseline_tune.publish_checkpoints(tmp_path / "exp", out) == [4, 8]
+    assert (out / "checkpoints/8" / baseline.CHECKPOINT_FILE).read_text() == (
+        "completed_epoch_0_step_7"
+    )
+    assert (out / "train_step.csv").exists()

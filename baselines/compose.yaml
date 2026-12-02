@@ -70,3 +70,14 @@ services:
     gpus:
       - driver: nvidia
         device_ids: ["${CUDA_VISIBLE_DEVICES:-unset}"]
+
+  # `train`, on every GPU of the job (CUDA_VISIBLE_DEVICES, host indices; one DDP
+  # process each): cxrmate-2-prepare's image. ipc host: NCCL's and the data loader
+  # workers' shared memory (Docker's /dev/shm is 64 MB).
+  cxrmate-2-train:
+    <<: *cxrmate-2
+    pull_policy: never
+    ipc: host
+    gpus:
+      - driver: nvidia
+        device_ids: ["${CUDA_VISIBLE_DEVICES:-unset}"]

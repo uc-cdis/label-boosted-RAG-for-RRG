@@ -26,6 +26,15 @@ generate's depth (`<inputs>` in the prompt's place: `upstream` = what the model'
 pipeline feeds it), so `labrag evaluate` and `compare` take them unchanged
 ([experiments/baselines-test.sh](../experiments/baselines-test.sh)).
 
+`labrag baseline-tune --model cxrmate-2 --prompts <train prompts, one per dataset>
+--config <recipe>` continues CXRMate-2's own SFT (upstream's stages, patched; the
+recipe in `configs/baseline-tuning.yaml`) from the released weights, on every GPU of
+the job, with the prompts' context (labrag) or none (no-context, the control). Its
+checkpoints go to `adapters/train/<datasets>/findings+impression/<condition>/<prompt>/
+cxrmate-2.<recipe>/checkpoints/<step>/`; `labrag baseline --prompts <selection or test
+prompts> --checkpoint <that dir>` generates from one, with the same context
+([experiments/cxrmate2-sft-pilot.sh](../experiments/cxrmate2-sft-pilot.sh)).
+
 Containers need Docker, so they run in Slurm jobs, never in the dev container.
 
 ## Rules
@@ -39,8 +48,10 @@ labrag's context: the retrieved reports and the target's labels, as our prompts 
 them (`baseline.write_context`). They are the current study's (time delta zero) and
 come last, in that order: the labels right before the report, as in our prompts; their
 section types are two free reserved tokens.
-Without them the inputs are identical to the release processor's. Pins come from the upstream, or are
-resolved as of the day after the pinned commit. There is no network at run time:
+Without them the inputs are identical to the release processor's. The patch also
+makes the vision model's path a setting (the hub id upstream) and skips loading the
+validation metrics when there is no validation (they come from the hub). Pins come
+from the upstream, or are resolved as of the day after the pinned commit. There is no network at run time:
 weights come from `/models`, and the datasets are mounted read-only at the paths each
 upstream expects (see [compose.yaml](compose.yaml)).
 

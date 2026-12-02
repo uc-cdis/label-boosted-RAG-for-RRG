@@ -1,10 +1,19 @@
 """Stage ``baseline``: a published report generator, run as published, on our targets.
 
-Writes ``generations/<set>/<dataset>/findings+impression/baseline/<inputs>/<model>/
-<set>/generations.jsonl.gz`` (study_id, set, report), at generate's depth (<inputs>
-in the prompt's place: ``upstream`` = what its own pipeline feeds it), so evaluate and
-compare take it like any condition. The targets and their references are those of the
-set's no-context prompt artifact (every condition's targets are the same).
+Writes ``generations/<experiment>/<dataset>/findings+impression/baseline/<inputs>/
+<model>/<set>/generations.jsonl.gz`` (study_id, set, report), at generate's depth
+(<inputs> in the prompt's place: ``upstream`` = what its own pipeline feeds it), so
+evaluate and compare take it like any condition. The targets and their references are
+those of a prompt artifact: ``--prompts`` (prompts/<experiment>/<dataset>/...), by
+default the set's no-context one (experiment = set; every condition's targets are the
+same).
+
+``--checkpoint``: a baseline-tune checkpoint (``adapters/<...>/<model>.<recipe>/
+checkpoints/<step>``) instead of the released weights, with the context of --prompts,
+whose condition and prompt must be the checkpoint's (labrag: its labels and retrieved
+reports as two sections, write_context; no-context: none). Its generations go to
+``generations/<prompts>/<model>.<recipe>-step<step>/<set>``, as generate's for a tuned
+adapter.
 
 Each model is a service of baselines/compose.yaml: its upstream's code (data prep and
 inference) and pins in its own image, built from this checkout and tagged with the
@@ -33,8 +42,10 @@ import yaml
 
 from labrag import artifacts, paths, prompts, serving, weights
 from labrag.data import JOINT
+from labrag.stages.generate import parse_adapter
 
 NAME = "baseline"
+CHECKPOINT_FILE = "model.safetensors"  # a baseline-tune checkpoint's weights
 COMPOSE_FILE = paths.REPO_ROOT / "baselines" / "compose.yaml"
 TARGETS = (
     "prompts/{set}/{dataset}/{section}/no-context/"
@@ -44,8 +55,20 @@ MODELS = {
     "cxrmate-2": {
         "prepare": "cxrmate-2-prepare",  # builds the image
         "generate": "cxrmate-2",
+        "train": "cxrmate-2-train",
         "upstream": "external/cxrmate-2",
         "weights": "baseline.cxrmate-2",
+        # what its SFT stages build the processor (and config) from
+        "sft_weights": (
+            "baseline.cxrmate-2.llama-3.2-3b",
+            "baseline.cxrmate-2.rad-dino-maira-2",
+        ),
+        # our dataset -> upstream's train_datasets name
+        "train_datasets": {
+            "mimic": "mimic_cxr",
+            "chexpertplus": "chexpert_plus",
+            "rexgradient": "rexgradient",
+        },
         "inputs": "upstream",
         # our study id -> upstream's: ReXGradient's is the StudyInstanceUid
         "upstream_id": {
@@ -64,24 +87,60 @@ MODELS = {
 }
 
 
-def run(model: str, dataset: str, target_set: str, overwrite: bool = False):
+def run(
+    model: str,
+    dataset: str,
+    target_set: str,
+    overwrite: bool = False,
+    prompts: str | None = None,
+    checkpoint: str | None = None,
+):
     spec = MODELS[model]
     if dataset not in spec["published"]:
         raise SystemExit(f"baseline {model}: no {dataset} test set upstream")
-    prompt_rel = TARGETS.format(set=target_set, dataset=dataset, section=JOINT)
-    rel = (
-        f"generations/{target_set}/{dataset}/{JOINT}/{NAME}/{spec['inputs']}/{model}/"
-        f"{target_set}"
-    )
+    if prompts:
+        prompt_rel = "prompts/" + prompts.strip("/").removeprefix("prompts/")
+    else:
+        prompt_rel = TARGETS.format(set=target_set, dataset=dataset, section=JOINT)
+    parts = prompt_rel.split("/")
+    if len(parts) != 6 or parts[2] != dataset or parts[3] != JOINT:
+        raise SystemExit(
+            f"baseline: --prompts is prompts/<experiment>/{dataset}/{JOINT}/<condition>/"
+            "<prompt>"
+        )
+    experiment = parts[1]
+    if not checkpoint and parts[4] != "no-context":
+        # the released model takes no context: one artifact per experiment
+        raise SystemExit(
+            "baseline: without --checkpoint, --prompts is a no-context one"
+        )
     config = {
         "stage": NAME,
         "model": model,
         "inputs": spec["inputs"],
         "dataset": dataset,
         "set": target_set,
-        "prompts": prompt_rel,  # the targets and references only
+        "prompts": prompt_rel,  # the targets and references (and a checkpoint's context)
         "image": image_source(spec),
     }
+    if checkpoint:
+        checkpoint = checkpoint.strip("/")
+        tune_dir, step, recipe = parse_adapter(checkpoint, model)
+        if checkpoint.split("/")[4:6] != parts[4:6]:
+            raise SystemExit(
+                f"baseline: {checkpoint} was trained with another condition or prompt "
+                f"than {prompt_rel}"
+            )
+        config["checkpoint"] = {"path": checkpoint, "recipe": recipe, "step": step}
+        rel = (
+            f"generations/{prompt_rel.removeprefix('prompts/')}/"
+            f"{model}.{recipe}-step{step}/{target_set}"
+        )
+    else:
+        rel = (
+            f"generations/{experiment}/{dataset}/{JOINT}/{NAME}/{spec['inputs']}/"
+            f"{model}/{target_set}"
+        )
     if artifacts.is_built(rel, config, overwrite):
         return paths.SHARED_ROOT / rel
 
@@ -98,6 +157,12 @@ def run(model: str, dataset: str, target_set: str, overwrite: bool = False):
     if len(set(upstream_ids)) != len(targets):
         raise SystemExit("baseline: two targets share an upstream id")
     model_dir, inputs["weights"] = weights.resolve(spec["weights"])
+    if checkpoint:
+        for name in spec["sft_weights"]:
+            inputs["weights"][name] = weights.resolve(name)[1]
+        files = [f"{checkpoint.split('/', 7)[7]}/{CHECKPOINT_FILE}"]
+        inputs["checkpoint"] = artifacts.artifact_record(tune_dir, only=files)
+        weights_file = paths.SHARED_ROOT / checkpoint / CHECKPOINT_FILE
     devices = serving.gpu_devices()
 
     def build(out: Path) -> dict:
@@ -121,7 +186,16 @@ def run(model: str, dataset: str, target_set: str, overwrite: bool = False):
                     "prepare",
                     dataset,
                     str(work / "db"),
+                    target_set,
                 )
+                extra_args, volumes = [], []
+                if checkpoint:
+                    context = work / "context.jsonl"
+                    write_context(prompt_dir, model, dataset, context)
+                    extra_args = [
+                        "--checkpoint", str(weights_file), "--context", str(context),
+                    ]  # fmt: skip
+                    volumes = [f"{weights_file.parent}:{weights_file.parent}:ro"]
                 shards = [upstream_ids[i :: len(devices)] for i in range(len(devices))]
                 with concurrent.futures.ThreadPoolExecutor(len(devices)) as pool:
                     futures = [
@@ -135,6 +209,9 @@ def run(model: str, dataset: str, target_set: str, overwrite: bool = False):
                             d,
                             shard,
                             max(1, ncpu // len(devices)),
+                            target_set,
+                            extra_args,
+                            volumes,
                         )
                         for i, (d, shard) in enumerate(zip(devices, shards))
                     ]
@@ -163,7 +240,8 @@ def run(model: str, dataset: str, target_set: str, overwrite: bool = False):
             "image": image,
             "timing": [t for _, t in parts],
         }
-        if name := spec.get("published", {}).get(dataset):
+        if experiment == "test" and not checkpoint:
+            name = spec["published"][dataset]
             extra["parity"] = parity(generated, model_dir / name, spec["max_images"])
             print("parity with the published outputs:", json.dumps(extra["parity"]))
         return extra
@@ -172,27 +250,36 @@ def run(model: str, dataset: str, target_set: str, overwrite: bool = False):
 
 
 def write_context(
-    prompt_dir: Path, model: str, dataset: str, out: Path, sections: bool
+    prompt_dir: Path,
+    model: str,
+    dataset: str,
+    out: Path,
+    studies: set[str] | None = None,
 ) -> int:
     """The context file of a model's patched dataset (labrag.patch): one JSON line per
-    target of a labrag prompt artifact, by upstream's study id. ``labels``: the target's
-    label text and ``retrieved``: the prompt's examples block, both as the prompt shows
-    them; with ``sections`` False both are null (the no-context arm: the same studies).
-    Returns the number of lines."""
+    target of a prompt artifact (those in ``studies``, if given), by upstream's study
+    id. A prompt with labels and examples (labrag): ``labels``, the target's label text,
+    and ``retrieved``, the prompt's examples block, both as the prompt shows them; one
+    with neither (no-context): both null. Returns the number of lines."""
     version = prompts.load(prompt_dir.name)
-    if not (prompts.uses_examples(version) and prompts.uses_labels(version)):
+    sections = prompts.uses_examples(version) and prompts.uses_labels(version)
+    if not sections and (
+        prompts.uses_examples(version) or prompts.uses_labels(version)
+    ):
         raise SystemExit(
-            f"write_context: {prompt_dir.name} shows no labels or examples"
+            f"write_context: {prompt_dir.name} shows labels or examples only"
         )
-    # the text around {examples}: its line's start, and up to the next field
-    before, after = version["user"].split("{examples}")
-    start = before.rsplit("\n", 2)[-2] + "\n"
-    end = after.split("{", 1)[0]
+    if sections:  # the text around {examples}: its line's start, up to the next field
+        before, after = version["user"].split("{examples}")
+        start = before.rsplit("\n", 2)[-2] + "\n"
+        end = after.split("{", 1)[0]
     to_upstream = MODELS[model]["upstream_id"][dataset]
     n = 0
     with gzip.open(prompt_dir / "prompts.jsonl.gz", "rt") as f, open(out, "w") as w:
         for line in f:
             r = json.loads(line)
+            if studies is not None and r["study_id"] not in studies:
+                continue
             labels = retrieved = None
             if sections:
                 parts = r["messages"][0]["content"]
@@ -224,6 +311,9 @@ def generate_shard(
     device: str,
     upstream_ids: list[str],
     threads: int,
+    split: str,
+    extra_args: list[str],
+    volumes: list[str],
 ) -> tuple[pd.DataFrame, dict]:
     """One GPU's share: its out.csv (texts as written, "" stays "") and timing."""
     targets_txt = work / f"targets-{i}.txt"
@@ -237,9 +327,12 @@ def generate_shard(
         "generate",
         dataset,
         str(work / "db"),
+        split,
         str(targets_txt),
         str(out_csv),
+        *extra_args,
         device=device,
+        volumes=volumes,
         prefix=f"gpu {device}",
     )
     out = pd.read_csv(out_csv, dtype=str, keep_default_na=False)
@@ -277,8 +370,10 @@ def run_service(
     *args: str,
     device: str | None = None,
     prefix: str | None = None,
+    volumes: list[str] = (),
 ) -> None:
-    """One run of a model's container, ``work`` mounted at the same path."""
+    """One run of a model's container, ``work`` (and ``volumes``) mounted at the same
+    path."""
     compose(
         "run",
         "--rm",
@@ -289,6 +384,7 @@ def run_service(
         f"{os.getuid()}:{os.getgid()}",
         "--volume",
         f"{work}:{work}",
+        *[a for v in volumes for a in ("--volume", v)],
         "--env",
         f"OMP_NUM_THREADS={threads}",
         service,

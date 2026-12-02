@@ -1,0 +1,19 @@
+# Report-generator training continued from the released weights (the baseline-tune
+# stage). Each entry: the model (baseline.MODELS), the studies (n drawn with the seed
+# from the prompts' pooled train targets) and upstream's settings, replacing its own
+# (CXRMate-2: config/sft_public.yaml). Changing an entry changes the artifacts' config.
+
+# Pilot (2026-12-02): a quarter of our train set (271,134 studies), 2 GPUs per arm (a
+# global batch of 4); lr 1e-5 = upstream's 5e-5 from scratch / 5 for a continuation;
+# one cosine cycle (upstream: one per epoch), upstream's 500 warmup steps; a checkpoint
+# at each half (validate_check_interval: saved without upstream's validation); trial 6
+# = the release's seed.
+cxrmate-2-sft-pilot:
+  model: cxrmate-2
+  studies: {n: 67784, seed: 0}
+  upstream:
+    optimiser_kwargs: {lr: 1.0e-5}
+    num_epochs: 1
+    num_cycles: 1
+    validate_check_interval: 0.5
+    trial: 6

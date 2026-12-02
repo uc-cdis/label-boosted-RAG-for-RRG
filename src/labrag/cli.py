@@ -12,6 +12,7 @@ from labrag.classifiers import quant
 from labrag.data import DATASETS
 from labrag.stages import (
     baseline,
+    baseline_tune,
     build_prompts,
     classify,
     compare,
@@ -346,6 +347,30 @@ def add_baseline(sub) -> None:
         required=True,
         help="target set, e.g. test",
     )
+    p.add_argument(
+        "--prompts",
+        help="the prompt artifact with the targets (and a checkpoint's context), "
+        "relative to prompts/ (default: the no-context prompts of --set's experiment)",
+    )
+    p.add_argument(
+        "--checkpoint",
+        help="a baseline-tune checkpoint to generate from: adapters/train/<datasets>/"
+        "<section>/<condition>/<prompt>/<model>.<recipe>/checkpoints/<step>",
+    )
+
+
+def add_baseline_tune(sub) -> None:
+    p = stage(sub, baseline_tune)
+    p.add_argument("--model", required=True, choices=sorted(baseline.MODELS))
+    p.add_argument(
+        "--prompts",
+        required=True,
+        nargs="+",
+        help="train prompt artifacts, one per dataset, relative to prompts/",
+    )
+    p.add_argument(
+        "--config", required=True, choices=sorted(baseline_tune.load_config())
+    )
 
 
 def add_tune(sub) -> None:
@@ -420,6 +445,7 @@ COMMANDS = (
     add_generate,
     add_template,
     add_baseline,
+    add_baseline_tune,
     add_tune,
     add_evaluate,
     add_compare,

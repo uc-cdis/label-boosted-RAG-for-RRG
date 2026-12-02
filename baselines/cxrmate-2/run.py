@@ -6,8 +6,8 @@
     generate <dataset> <db_dir> <targets.txt> <out.csv>
 
 <dataset>: mimic or rexgradient. ``prepare`` (CPU) runs upstream's prepare script on
-the test split into <db_dir>: its Hugging Face dataset, with every study's images and
-report sections. ``generate`` (one GPU) writes out.csv (study_id, findings, impression:
+the test split into <db_dir>: its Hugging Face dataset, with every study's images
+(MIMIC-CXR: their paths, labrag.patch) and report sections. ``generate`` (one GPU) writes out.csv (study_id, findings, impression:
 the columns of upstream's published outputs, and n_images: the study's current + prior
 images) for the upstream study ids in targets.txt (one per line), in that order;
 <out>.json holds the timing.

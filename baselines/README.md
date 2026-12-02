@@ -31,8 +31,14 @@ Containers need Docker, so they run in Slurm jobs, never in the dev container.
 ## Rules
 As in eval/: upstream is never forked. Only a small patch is applied at build time:
 [cxrmate-2/labrag.patch](cxrmate-2/labrag.patch) reads our local ReXGradient copy
-instead of downloading it, sorts each study's image paths, and fixes the MIMIC
-script's save path (a NameError upstream). Pins come from the upstream, or are
+instead of downloading it, sorts each study's image paths, fixes the MIMIC
+script's save path (a NameError upstream), stores MIMIC-CXR and CheXpert Plus image
+paths instead of their bytes (the processor opens either: same inputs, ~1.2 TB less
+disk), and adds two optional prompt sections for continuing CXRMate-2's training with
+labrag's context: the target's labels and the retrieved reports, as our prompts show
+them (`baseline.write_context`). They are the current study's (time delta zero) and
+come last, right before the report; their section types are two free reserved tokens.
+Without them the inputs are identical to the release processor's. Pins come from the upstream, or are
 resolved as of the day after the pinned commit. There is no network at run time:
 weights come from `/models`, and the datasets are mounted read-only at the paths each
 upstream expects (see [compose.yaml](compose.yaml)).

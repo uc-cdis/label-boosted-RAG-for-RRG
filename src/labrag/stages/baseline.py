@@ -31,7 +31,7 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
-from labrag import artifacts, paths, serving, weights
+from labrag import artifacts, paths, prompts, serving, weights
 from labrag.data import JOINT
 
 NAME = "baseline"
@@ -50,6 +50,7 @@ MODELS = {
         # our study id -> upstream's: ReXGradient's is the StudyInstanceUid
         "upstream_id": {
             "mimic": lambda s: s,
+            "chexpertplus": lambda s: s,
             "rexgradient": lambda s: s.split("_s", 1)[1],
         },
         # its processor samples this many of a study's images (processor_config.json)
@@ -65,8 +66,8 @@ MODELS = {
 
 def run(model: str, dataset: str, target_set: str, overwrite: bool = False):
     spec = MODELS[model]
-    if dataset not in spec["upstream_id"]:
-        raise SystemExit(f"baseline {model}: no {dataset} pipeline upstream")
+    if dataset not in spec["published"]:
+        raise SystemExit(f"baseline {model}: no {dataset} test set upstream")
     prompt_rel = TARGETS.format(set=target_set, dataset=dataset, section=JOINT)
     rel = (
         f"generations/{target_set}/{dataset}/{JOINT}/{NAME}/{spec['inputs']}/{model}/"
@@ -168,6 +169,50 @@ def run(model: str, dataset: str, target_set: str, overwrite: bool = False):
         return extra
 
     return artifacts.publish(rel, config, inputs, build, overwrite)
+
+
+def write_context(
+    prompt_dir: Path, model: str, dataset: str, out: Path, sections: bool
+) -> int:
+    """The context file of a model's patched dataset (labrag.patch): one JSON line per
+    target of a labrag prompt artifact, by upstream's study id. ``labels``: the target's
+    label text and ``retrieved``: the prompt's examples block, both as the prompt shows
+    them; with ``sections`` False both are null (the no-context arm: the same studies).
+    Returns the number of lines."""
+    version = prompts.load(prompt_dir.name)
+    if not (prompts.uses_examples(version) and prompts.uses_labels(version)):
+        raise SystemExit(
+            f"write_context: {prompt_dir.name} shows no labels or examples"
+        )
+    # the text around {examples}: its line's start, and up to the next field
+    before, after = version["user"].split("{examples}")
+    start = before.rsplit("\n", 2)[-2] + "\n"
+    end = after.split("{", 1)[0]
+    to_upstream = MODELS[model]["upstream_id"][dataset]
+    n = 0
+    with gzip.open(prompt_dir / "prompts.jsonl.gz", "rt") as f, open(out, "w") as w:
+        for line in f:
+            r = json.loads(line)
+            labels = retrieved = None
+            if sections:
+                parts = r["messages"][0]["content"]
+                text = (
+                    parts
+                    if isinstance(parts, str)
+                    else "".join(p["text"] for p in parts if p["type"] == "text")
+                )
+                if text.count(start) != 1 or text.count(end) != 1:
+                    raise SystemExit(f"{r['study_id']}: examples block not delimited")
+                retrieved = text.split(start)[1].split(end)[0]
+                labels = prompts.label_text(r["labels"])
+            row = {
+                "study_id": to_upstream(r["study_id"]),
+                "labels": labels,
+                "retrieved": retrieved,
+            }
+            w.write(json.dumps(row, ensure_ascii=False) + "\n")
+            n += 1
+    return n
 
 
 def generate_shard(

@@ -1,8 +1,11 @@
 # CXRMate-2 (Nicolson et al. 2026): upstream's prepare scripts and the checkpoint's own
 # modelling/processing code (trust_remote_code, from /models; byte-identical to the
 # upstream commit's) in the env requirements.txt pins. labrag.patch, applied at build
-# time, makes the ReXGradient script read our local copy instead of downloading it and
-# sort each study's images, and fixes the MIMIC script's save path (a NameError).
+# time: the ReXGradient script reads our local copy instead of downloading it and sorts
+# each study's images; the MIMIC script's save path is fixed (a NameError); the MIMIC
+# and CheXpert Plus scripts store image paths, not bytes (CheXpert Plus: our extracted
+# PNGs, not the zips); and two optional prompt sections, labrag's labels and retrieved
+# reports, for continuing its training (dataset, processor, SFT stages).
 # torch 2.11.0's wheel (CUDA 13.0) runs on the nodes' 580 driver. Build and run it
 # through baselines/compose.yaml.
 

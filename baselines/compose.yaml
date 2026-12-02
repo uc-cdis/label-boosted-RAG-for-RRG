@@ -39,6 +39,9 @@ x-cxrmate-2: &cxrmate-2
     - <<: *ro
       source: ${LABRAG_CXR_ROOT:-/opt/gpudata/cxr}/rexgradient
       target: /data/rexgradient
+    - <<: *ro
+      source: ${LABRAG_CXR_ROOT:-/opt/gpudata/cxr}/chexpertplus
+      target: /data/chexpertplus
   environment:
     - OMP_NUM_THREADS  # required by run.py
     # no home for the job's uid (HOME=/), no network; HF_HOME also gets the

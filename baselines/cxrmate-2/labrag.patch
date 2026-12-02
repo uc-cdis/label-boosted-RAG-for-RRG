@@ -1,8 +1,122 @@
+diff --git a/dataset.py b/dataset.py
+index e0b3c48..a4933fc 100644
+--- a/dataset.py
++++ b/dataset.py
+@@ -7,10 +7,14 @@ import torch
+ 
+ 
+ class CXRMate2Dataset:
+-    def __init__(self, dataset, history=1):
++    def __init__(self, dataset, history=1, labrag_context=None):
+         self.dataset = dataset
+         self.history = history
+         self.study_id_to_index = dict(zip(self.dataset['study_id'], range(len(self.dataset)), strict=True))
++        # labrag: a datasets.Dataset of study_id (str), labels, retrieved (None = no section) for the target studies.
++        self.labrag_context = labrag_context
++        if labrag_context is not None:
++            self.labrag_index = dict(zip(labrag_context['study_id'], range(len(labrag_context)), strict=True))
+ 
+     def __getitem__(self, key):
+         if not isinstance(key, int):
+@@ -27,6 +31,11 @@ class CXRMate2Dataset:
+         # Datetime for current study:
+         batch['image_datetime'] = [batch['study_datetime'] for _ in batch['images']] 
+ 
++        if self.labrag_context is not None:
++            context = self.labrag_context[self.labrag_index[str(batch['study_id'])]]
++            batch['labrag_labels'] = context['labels']
++            batch['labrag_retrieved'] = context['retrieved']
++
+         if self.history:
+             
+             if batch['prior_study_ids']:
+diff --git a/prepare_datasets/prepare_chexpert_plus.py b/prepare_datasets/prepare_chexpert_plus.py
+index ef733be..4c99420 100644
+--- a/prepare_datasets/prepare_chexpert_plus.py
++++ b/prepare_datasets/prepare_chexpert_plus.py
+@@ -35,26 +35,11 @@ def prepare_dataset(chexpert_plus_dir, database_dir, num_workers=None):
+     
+     num_workers = num_workers if num_workers is not None else multiprocessing.cpu_count()
+     
+-    zip_paths = glob(os.path.join(chexpert_plus_dir, 'PNG', '*.zip'))
+-        
+-    def extract_png_paths(zip_path):
+-        png_paths = []
+-        try:
+-            with zipfile.ZipFile(zip_path, 'r') as z:
+-                png_paths = [{'zip_path': zip_path, 'path_to_image': j} for j in z.namelist() if j.endswith('.png')]
+-        except Exception as e:
+-            print(f'Error processing file {zip_path}: {e}')
+-        return png_paths
+-
+-    rows = []
+-    with ThreadPoolExecutor(max_workers=num_workers if num_workers > 0 else 1) as ex:
+-        futures = {ex.submit(extract_png_paths, zip_path): zip_path for zip_path in zip_paths}
+-        for f in tqdm(as_completed(futures), total=len(futures)):
+-            try:
+-                png_paths = f.result()
+-                rows.extend(png_paths)
+-            except Exception as e:
+-                print(f'Error in future for {futures[f]}: {e}')
++    # labrag: our copy has the zips extracted (PNG/<split>/<patient>/<study>/<view>.png), so rows name the files.
++    rows = [
++        {'zip_path': None, 'path_to_image': os.path.relpath(j, chexpert_plus_dir)}
++        for j in sorted(glob(os.path.join(chexpert_plus_dir, 'PNG', '*', '*', '*', '*.png')))
++    ]
+                                    
+     con = duckdb.connect(database=':memory:')
+     con.sql(f"CREATE OR REPLACE TABLE studies AS FROM '{os.path.join(chexpert_plus_dir, 'df_chexpert_plus_240401.csv')}'")
+@@ -90,7 +75,8 @@ def prepare_dataset(chexpert_plus_dir, database_dir, num_workers=None):
+         CREATE OR REPLACE TABLE zip_paths AS FROM df_zip_paths;
+         """
+     )
+-    assert con.sql("SELECT COUNT(*) FROM zip_paths;").fetchone()[0] == num_rows
++    # labrag: all but the corrupt image of patient32368_study1 (deleted below), which our copy keeps as a .BAK
++    assert con.sql("SELECT COUNT(*) FROM zip_paths;").fetchone()[0] == num_rows - 1
+ 
+     # Merge zip paths with studies:
+     con.sql(
+@@ -193,19 +179,8 @@ def prepare_dataset(chexpert_plus_dir, database_dir, num_workers=None):
+         for batch_idx, (zip_paths, image_paths) in enumerate(zip(row['zip_path'], row['path_to_image'])):
+             study_images = []
+             for image_idx, (zip_path, image_path) in enumerate(zip(zip_paths, image_paths)):
+-                with zipfile.ZipFile(zip_path, 'r') as z:
+-                    with z.open(f'PNG/{image_path}') as f: 
+-                        try:
+-                            study_images.append(f.read())
+-                        except Exception as e:
+-                            
+-                            row['path_to_image'][batch_idx].pop(image_idx)
+-                            row['zip_path'][batch_idx].pop(image_idx)
+-                            row['views'][batch_idx].pop(image_idx)
+-                            
+-                            print(f'Error processing file {image_path} from {zip_path}: {e}. Removing from dataset.')
+-                            
+-                            assert len(row['path_to_image'][batch_idx]) > 0
++                # labrag: the path, not the bytes (the processor opens either; the train split's are 672 GB)
++                study_images.append(os.path.join(chexpert_plus_dir, 'PNG', image_path))
+             images.append(study_images)
+         row['images'] = images
+         return row
 diff --git a/prepare_datasets/prepare_mimic_cxr_jpg.py b/prepare_datasets/prepare_mimic_cxr_jpg.py
-index 530ef83..fc77bf5 100644
+index 530ef83..349e2b7 100644
 --- a/prepare_datasets/prepare_mimic_cxr_jpg.py
 +++ b/prepare_datasets/prepare_mimic_cxr_jpg.py
-@@ -280,7 +280,7 @@ class PrepareDataset:
+@@ -245,9 +245,10 @@ class PrepareDataset:
+             example['images'] = []
+             for dicom_id in example['dicom_id']: 
+                 image_path = mimic_cxr_image_path(mimic_cxr_jpg_dir, example['subject_id'], example['study_id'], dicom_id, 'jpg')
+-                with open(image_path, 'rb') as f:
+-                    image = f.read()
+-                example['images'].append(image)
++                # labrag: the path, not the bytes (the processor opens either; the train split's are 573 GB)
++                if not os.path.isfile(image_path):
++                    raise FileNotFoundError(image_path)
++                example['images'].append(image_path)
+             return example
+         
+         # Standardise column names across the datasets:
+@@ -280,7 +281,7 @@ class PrepareDataset:
              gc.collect()
              
          dataset = datasets.DatasetDict(dataset_dict)
@@ -79,3 +193,167 @@ index 28c3b6f..fd5a2d1 100644
          num_workers=args.num_workers,
 +        splits=args.splits,
      )
+diff --git a/processing_cxrmate2.py b/processing_cxrmate2.py
+index 8da94c2..e685e65 100644
+--- a/processing_cxrmate2.py
++++ b/processing_cxrmate2.py
+@@ -110,6 +110,8 @@ class CXRMate2Processor(transformers.ProcessorMixin):
+ 
+         self.prior_section_token_type_ids = [self.tokenizer.convert_tokens_to_ids(self.token_type_to_token[i]) for i in ['prior_findings', 'prior_impression']]
+         self.section_token_type_ids = [self.tokenizer.convert_tokens_to_ids(self.token_type_to_token[i]) for i in ['indication', 'history', 'comparison', 'technique']]
++        # labrag: the target's labels and the retrieved reports, two sections after technique (last before the report), when token_type_to_token has them.
++        self.labrag_token_type_ids = [self.tokenizer.convert_tokens_to_ids(self.token_type_to_token[i]) for i in ['labrag_labels', 'labrag_retrieved'] if i in self.token_type_to_token]
+     
+         assert self.tokenizer.bos_token_id is not None, 'Tokenizer must have a bos_token_id.'
+         assert self.tokenizer.sep_token_id is not None, 'Tokenizer must have a sep_token_id.'
+@@ -135,6 +137,9 @@ class CXRMate2Processor(transformers.ProcessorMixin):
+         prior_impression: Union[TextInput, PreTokenizedInput, List[TextInput], List[PreTokenizedInput], None] = None,
+         prior_study_datetime: Union[List[float], None] = None,
+ 
++        labrag_labels: Union[List[TextInput], None] = None,
++        labrag_retrieved: Union[List[TextInput], None] = None,
++
+         train: bool = False,
+         **kwargs,
+     ) -> BatchFeature:
+@@ -163,6 +168,12 @@ class CXRMate2Processor(transformers.ProcessorMixin):
+             comparison = [comparison]
+         if technique is not None and not isinstance(technique, list):
+             technique = [technique]
++        if labrag_labels is not None and not isinstance(labrag_labels, list):
++            labrag_labels = [labrag_labels]
++        if labrag_retrieved is not None and not isinstance(labrag_retrieved, list):
++            labrag_retrieved = [labrag_retrieved]
++        if any((labrag_labels or []) + (labrag_retrieved or [])) and not self.labrag_token_type_ids:
++            raise ValueError('labrag sections given, but token_type_to_token has no labrag_labels/labrag_retrieved.')
+         if prior_findings is not None and not isinstance(prior_findings, list):
+             prior_findings = [[prior_findings]]
+         if prior_findings is not None and isinstance(prior_findings, list) and not isinstance(prior_findings[0], list):
+@@ -222,8 +233,9 @@ class CXRMate2Processor(transformers.ProcessorMixin):
+                     )
+                     batch['time_deltas_mask'][j].append(torch.full((batch['input_ids'][j][-1].shape[-1],), 1.0, dtype=torch.float32))
+ 
+-        # Sections of the report for the prompt:
+-        for i, token_type_id in zip([indication, history, comparison, technique], self.section_token_type_ids, strict=True):
++        # Sections of the report for the prompt (labrag: then its two, as the current study's: zero time delta):
++        sections = [indication, history, comparison, technique] + ([labrag_labels, labrag_retrieved] if self.labrag_token_type_ids else [])
++        for i, token_type_id in zip(sections, self.section_token_type_ids + self.labrag_token_type_ids, strict=True):
+             if not i:
+                 continue
+             assert len(i) == batch_size, f'Length of {i} must be equal to the batch size: {batch_size}.'
+diff --git a/stages_cxrmate2.py b/stages_cxrmate2.py
+index 81a8983..bd0b8b4 100644
+--- a/stages_cxrmate2.py
++++ b/stages_cxrmate2.py
+@@ -49,6 +49,8 @@ class Stages(BaseStages):
+         enable_gradient_checkpointing: bool = False,
+         other_exp_dir: Optional[str] = None,
+         rename_state_dict_keys: Optional[dict] = None,
++        vision_model_ckpt_alias: str = 'microsoft/rad-dino-maira-2',  # labrag: a local copy
++        labrag_context: Optional[dict] = None,  # labrag: train dataset -> its context .jsonl
+         **kwargs
+     ):
+         super().__init__(**kwargs)
+@@ -74,6 +76,8 @@ class Stages(BaseStages):
+         self.enable_gradient_checkpointing = enable_gradient_checkpointing
+         self.other_exp_dir = other_exp_dir
+         self.rename_state_dict_keys = rename_state_dict_keys
++        self.vision_model_ckpt_alias = vision_model_ckpt_alias
++        self.labrag_context = labrag_context
+ 
+         assert all(i in ['mimic_cxr', 'mimic_cxr_dpo', 'chexpert_plus', 'rexgradient'] for i in self.test_datasets), f'test_datasets must be a list containing any of "mimic_cxr", "mimic_cxr_dpo", "chexpert_plus", "rexgradient", not {self.test_datasets}.'
+ 
+@@ -91,6 +95,9 @@ class Stages(BaseStages):
+             'prior_image': '<|reserved_special_token_23|>',
+             'prior_findings': '<|reserved_special_token_24|>',
+             'prior_impression': '<|reserved_special_token_25|>',
++            # labrag: free reserved tokens (the release renamed 0-215 or uses them)
++            'labrag_labels': '<|reserved_special_token_216|>',
++            'labrag_retrieved': '<|reserved_special_token_217|>',
+         }
+         
+         tokenizer = transformers.AutoTokenizer.from_pretrained(self.language_model_ckpt_alias)          
+@@ -106,7 +113,7 @@ class Stages(BaseStages):
+                     self.print(f'additional_special_token, {i}, {j}')
+ 
+         self.processor = CXRMate2Processor(
+-            image_processor=transformers.AutoImageProcessor.from_pretrained('microsoft/rad-dino-maira-2', trust_remote_code=True),
++            image_processor=transformers.AutoImageProcessor.from_pretrained(self.vision_model_ckpt_alias, trust_remote_code=True),
+             tokenizer=tokenizer,
+             token_type_to_token=token_type_to_token,
+             max_generated_tokens=self.max_generated_tokens,
+@@ -141,7 +148,7 @@ class Stages(BaseStages):
+         """
+ 
+         config = CXRMate2Config(
+-            vision_config=transformers.AutoConfig.from_pretrained('microsoft/rad-dino-maira-2', trust_remote_code=True),
++            vision_config=transformers.AutoConfig.from_pretrained(self.vision_model_ckpt_alias, trust_remote_code=True),
+             text_config=text_config,
+             permute_encoder_last_hidden_state=True,
+             time_delta_encoder_intermediate_size=2048,
+@@ -169,7 +176,7 @@ class Stages(BaseStages):
+     def warm_start(self):
+         if self.warm_start_ckpt_dir is None and self.other_exp_dir is None:
+             self.print('No warm start checkpoint directory provided, warm starting from pre-trained checkpoints.')
+-            self.model.vision_tower.load_state_dict(transformers.AutoBackbone.from_pretrained('microsoft/rad-dino-maira-2', config=self.model.config.vision_config).state_dict())
++            self.model.vision_tower.load_state_dict(transformers.AutoBackbone.from_pretrained(self.vision_model_ckpt_alias, config=self.model.config.vision_config).state_dict())
+             state_dict = transformers.AutoModelForCausalLM.from_pretrained(
+                 self.language_model_ckpt_alias,
+             ).state_dict()
+@@ -240,7 +247,7 @@ class Stages(BaseStages):
+ 
+                 indices = list(set(range(len(train_set))) - set(indices))
+ 
+-                train_set = CXRMate2Dataset(train_set, self.history)
++                train_set, indices = self.labrag_train_set('mimic_cxr', train_set, indices)
+                 train_set = Subset(train_set, indices)
+                 train_datasets.append(train_set)
+                 self.print(f'No. of MIMIC-CXR training examples: {train_set.__len__()}.')
+@@ -265,7 +272,7 @@ class Stages(BaseStages):
+                 elif self.findings_and_impression_strategy == 'all':
+                     indices = []  # Consider all studies.
+                 indices = list(set(range(len(train_set_chexpert_plus))) - set(indices))
+-                train_set_chexpert_plus = CXRMate2Dataset(train_set_chexpert_plus, self.history)
++                train_set_chexpert_plus, indices = self.labrag_train_set('chexpert_plus', train_set_chexpert_plus, indices)
+                 train_set_chexpert_plus = Subset(train_set_chexpert_plus, indices)
+                 train_datasets.append(train_set_chexpert_plus)
+                 self.print(f'No. of CheXpert Plus training examples: {train_set_chexpert_plus.__len__()}.')
+@@ -290,7 +297,7 @@ class Stages(BaseStages):
+                 elif self.findings_and_impression_strategy == 'all':
+                     indices = []  # Consider all studies.
+                 indices = list(set(range(len(train_set_rexgradient))) - set(indices))
+-                train_set_rexgradient = CXRMate2Dataset(train_set_rexgradient, self.history)
++                train_set_rexgradient, indices = self.labrag_train_set('rexgradient', train_set_rexgradient, indices)
+                 train_set_rexgradient = Subset(train_set_rexgradient, indices)
+                 train_datasets.append(train_set_rexgradient)
+                 self.print(f'No. of ReXgradient-160K training examples: {train_set_rexgradient.__len__()}.')
+@@ -527,6 +534,19 @@ class Stages(BaseStages):
+                 )
+                 self.test_dataloaders.append(test_dataloader_rexgradient)
+ 
++    def labrag_train_set(self, name, train_set, indices):
++        """labrag: with labrag_context, only the studies it lists (in upstream's selection), each with its sections."""
++        if not self.labrag_context:
++            return CXRMate2Dataset(train_set, self.history), indices
++        context = datasets.Dataset.from_json(self.labrag_context[name])
++        ids = [str(i) for i in train_set['study_id']]
++        listed = set(context['study_id'])
++        if missing := listed - set(ids):
++            raise ValueError(f'{name}: {len(missing)} labrag context studies not in the train split.')
++        kept = sorted(i for i in indices if ids[i] in listed)
++        self.print(f'{name}: {len(kept)} of {len(listed)} labrag context studies in upstream\'s train selection.')
++        return CXRMate2Dataset(train_set, self.history, context), kept
++
+     def accelerate_prepare(self):
+ 
+         assert self.model is not None, "The model attribute is not defined. Please ensure `self.model` is set correctly."
+@@ -585,6 +605,9 @@ class Stages(BaseStages):
+                 index += 1
+ 
+     def init_metrics(self):
++
++        if not (self.validate or self.test):  # labrag: training only (its metrics need hub models)
++            return
+         
+         # MIMIC-CXR:
+         self.val_metrics = self.metric_suite('findings', 'val')

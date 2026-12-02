@@ -35,9 +35,10 @@ instead of downloading it, sorts each study's image paths, fixes the MIMIC
 script's save path (a NameError upstream), stores MIMIC-CXR and CheXpert Plus image
 paths instead of their bytes (the processor opens either: same inputs, ~1.2 TB less
 disk), and adds two optional prompt sections for continuing CXRMate-2's training with
-labrag's context: the target's labels and the retrieved reports, as our prompts show
+labrag's context: the retrieved reports and the target's labels, as our prompts show
 them (`baseline.write_context`). They are the current study's (time delta zero) and
-come last, right before the report; their section types are two free reserved tokens.
+come last, in that order: the labels right before the report, as in our prompts; their
+section types are two free reserved tokens.
 Without them the inputs are identical to the release processor's. Pins come from the upstream, or are
 resolved as of the day after the pinned commit. There is no network at run time:
 weights come from `/models`, and the datasets are mounted read-only at the paths each

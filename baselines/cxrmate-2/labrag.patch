@@ -194,15 +194,15 @@ index 28c3b6f..fd5a2d1 100644
 +        splits=args.splits,
      )
 diff --git a/processing_cxrmate2.py b/processing_cxrmate2.py
-index 8da94c2..e685e65 100644
+index 8da94c2..a527cd7 100644
 --- a/processing_cxrmate2.py
 +++ b/processing_cxrmate2.py
 @@ -110,6 +110,8 @@ class CXRMate2Processor(transformers.ProcessorMixin):
  
          self.prior_section_token_type_ids = [self.tokenizer.convert_tokens_to_ids(self.token_type_to_token[i]) for i in ['prior_findings', 'prior_impression']]
          self.section_token_type_ids = [self.tokenizer.convert_tokens_to_ids(self.token_type_to_token[i]) for i in ['indication', 'history', 'comparison', 'technique']]
-+        # labrag: the target's labels and the retrieved reports, two sections after technique (last before the report), when token_type_to_token has them.
-+        self.labrag_token_type_ids = [self.tokenizer.convert_tokens_to_ids(self.token_type_to_token[i]) for i in ['labrag_labels', 'labrag_retrieved'] if i in self.token_type_to_token]
++        # labrag: the retrieved reports, then the target's labels (last before the report, as in our prompts), after technique, when token_type_to_token has them.
++        self.labrag_token_type_ids = [self.tokenizer.convert_tokens_to_ids(self.token_type_to_token[i]) for i in ['labrag_retrieved', 'labrag_labels'] if i in self.token_type_to_token]
      
          assert self.tokenizer.bos_token_id is not None, 'Tokenizer must have a bos_token_id.'
          assert self.tokenizer.sep_token_id is not None, 'Tokenizer must have a sep_token_id.'
@@ -236,7 +236,7 @@ index 8da94c2..e685e65 100644
 -        # Sections of the report for the prompt:
 -        for i, token_type_id in zip([indication, history, comparison, technique], self.section_token_type_ids, strict=True):
 +        # Sections of the report for the prompt (labrag: then its two, as the current study's: zero time delta):
-+        sections = [indication, history, comparison, technique] + ([labrag_labels, labrag_retrieved] if self.labrag_token_type_ids else [])
++        sections = [indication, history, comparison, technique] + ([labrag_retrieved, labrag_labels] if self.labrag_token_type_ids else [])
 +        for i, token_type_id in zip(sections, self.section_token_type_ids + self.labrag_token_type_ids, strict=True):
              if not i:
                  continue

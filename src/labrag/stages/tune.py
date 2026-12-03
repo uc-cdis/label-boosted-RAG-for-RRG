@@ -268,6 +268,9 @@ def publish_outputs(
             for k, v in tensors.items()
         }
         save_file(tensors, dest / "model.safetensors", metadata={"format": "pt"})
+        umask = os.umask(0)
+        os.umask(umask)
+        os.chmod(dest / "model.safetensors", 0o666 & ~umask)  # save_file makes it 0600
         del tensors
         for name in base:
             shutil.copyfile(model_dir / name, dest / name)

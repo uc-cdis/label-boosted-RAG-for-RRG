@@ -95,6 +95,7 @@ def test_full_checkpoints_publish_bf16_weights_with_the_models_own_files(tmp_pat
             "tokenizer.json",
         ]
         assert (dest / "config.json").read_text() == '{"dtype": "bfloat16"}'
+        assert (dest / "model.safetensors").stat().st_mode & 0o044  # group/other read
         w = load_file(dest / "model.safetensors")
         assert w["a"].dtype == torch.bfloat16
         assert torch.equal(w["a"], torch.full((2,), step + 0.1).to(torch.bfloat16))

@@ -29,3 +29,12 @@ qwen3.5-27b-vision-native:
   container: vllm
   vision: {short_edge: null}
   serve_args: [--reasoning-parser, qwen3, --max-model-len, "65536", --limit-mm-per-prompt, '{"image": 1, "video": 0}']
+
+# MedGemma 1.5 4B with its vision encoder (the MedGemma pilot's tuned generator). Its
+# processor squashes every image to 896x896 (256 tokens), so 896 = its own input size
+# (518 would be upsampled). Prompts reach ~3.1k tokens, outputs cap at 2,000.
+medgemma-1.5-4b-vision:
+  weights: medgemma-1.5-4b
+  container: vllm
+  vision: {short_edge: 896}
+  serve_args: [--max-model-len, "8192", --limit-mm-per-prompt, '{"image": 1}']

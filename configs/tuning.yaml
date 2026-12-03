@@ -233,3 +233,31 @@ sft-no-thinking-lr3e-4:
   sft:
     <<: *sft-lr-check-sft
     learning_rate: 3.0e-4
+
+# MedGemma 1.5 4B pilot: does labrag's context help a tuned VLM? The thinking-off SFT
+# recipe (sft-no-thinking, lr 1e-4) on labrag vs no-context prompts, the same studies
+# as the CXRMate-2 pilot (configs/baseline-tuning.yaml cxrmate-2-sft-pilot: tune's
+# rows are that stage's sorted (dataset, study id) list, so the seed draws the same
+# 67,784) and its global batch of 4 (2 GPUs x 2) = 16,946 steps; a checkpoint each
+# quarter. LoRA on the language model's linear layers (Gemma 3's names; vision frozen).
+medgemma-sft-pilot: &medgemma-sft
+  <<: *sft-no-thinking
+  model: medgemma-1.5-4b-vision
+  sampling: medgemma-greedy
+  studies: {n: 67784, seed: 0}
+  lora: &medgemma-lora
+    <<: *lora
+    target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)'
+  sft:
+    <<: *sft
+    save_steps: 4237
+
+# The same, 32 studies on 2 GPUs = 8 steps, a checkpoint every 4: does it run (and
+# does vLLM serve the adapter), how long is a step.
+medgemma-sft-smoke:
+  <<: *medgemma-sft
+  studies: {n: 32, seed: 0}
+  sft:
+    <<: *sft
+    warmup_steps: 0
+    save_steps: 4

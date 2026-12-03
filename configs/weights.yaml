@@ -53,6 +53,26 @@ qwen3.5-27b:
     video_preprocessor_config.json: 7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13
     vocab.json: ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003
 
+# MedGemma 1.5 4B (Google, Jan 2026), HAI-DEF terms (gated), multimodal Gemma 3, BF16:
+# the tuned report generator of the MedGemma pilot (configs/tuning.yaml). Every file
+# vLLM and the trainer may read; revision 91850547.
+medgemma-1.5-4b:
+  repo: google/medgemma-1.5-4b-it
+  files:
+    added_tokens.json: 50b2f405ba56a26d4913fd772089992252d7f942123cc0a034d96424221ba946
+    chat_template.jinja: 7de1c58e208eda46e9c7f86397df37ec49883aeece39fb961e0a6b24088dd3c4
+    config.json: 300c724c2c1fcdea39f1e21865cb1b14a605f1e3bb5ef50550faaa48da944fc8
+    generation_config.json: 921a391e0d387377b4c4a05273a68b7bc2196cf2a272ee605007853ea37f3224
+    model-00001-of-00002.safetensors: 5e4c75b0ef1fb009caee567ab244f9e354e915fda748d1b76179cc453a39b4b5
+    model-00002-of-00002.safetensors: 958e39df78c35ddb812fbcb8b5e7f46e07f1b153c1589f2d3f0b41c3b0748d30
+    model.safetensors.index.json: 77f4b67de084c31c7bcd373b039908108eee6c6181607e6d53da730e5f0bc659
+    preprocessor_config.json: 5b2f684b616a25f3cd4a700e5e471a07fcaabc5ec07871d2231b7e376e8648ce
+    processor_config.json: 3ffd5f11778dc73e2b69b3c00535e4121e1badf7018136263cd17b5b34fbaa53
+    special_tokens_map.json: 2f7b0adf4fb469770bb1490e3e35df87b1dc578246c5e7e6fc76ecf33213a397
+    tokenizer.json: 7d4046bf0505a327dd5a0abbb427ecd4fc82f99c2ceaa170bc61ecde12809b0c
+    tokenizer.model: 1299c11d7cf632ef3b4e11937501358ada021bbdf7c47638d13c0ee982f2e79c
+    tokenizer_config.json: 88269475414d45d3e59892d3519b0d4e28ec6416fecf6b523fb986cbe452075f
+
 # --- Evaluation (eval/compose.yaml) ---
 # Exactly the files each metric's container opens under /models (traced, 2026-11-13);
 # CXR-Report-Metric also reads chexbert.pth (above).

@@ -38,3 +38,19 @@ medgemma-1.5-4b-vision:
   container: vllm
   vision: {short_edge: 896}
   serve_args: [--max-model-len, "8192", --limit-mm-per-prompt, '{"image": 1}']
+
+# MedGemma 2 with its vision encoder. Its processor rescales every image (up or down)
+# to fill 1,120 tokens at the image's aspect ratio (processor_config, = its CXR
+# training); 1440 = that size's shorter side at the usual 1.2 aspect, as 896 for 1.5.
+# --reasoning-parser gemma4 keeps any thought channel out of `content` (thinking off).
+medgemma-2-e4b-vision:
+  weights: medgemma-2-e4b
+  container: vllm
+  vision: {short_edge: 1440}
+  serve_args: [--reasoning-parser, gemma4, --max-model-len, "8192", --limit-mm-per-prompt, '{"image": 1, "audio": 0, "video": 0}']
+
+medgemma-2-26b-a4b-vision:
+  weights: medgemma-2-26b-a4b
+  container: vllm
+  vision: {short_edge: 1440}
+  serve_args: [--reasoning-parser, gemma4, --max-model-len, "8192", --limit-mm-per-prompt, '{"image": 1, "video": 0}']

@@ -73,6 +73,33 @@ medgemma-1.5-4b:
     tokenizer.model: 1299c11d7cf632ef3b4e11937501358ada021bbdf7c47638d13c0ee982f2e79c
     tokenizer_config.json: 88269475414d45d3e59892d3519b0d4e28ec6416fecf6b523fb986cbe452075f
 
+# MedGemma 2 (Google, 2026-12-03), HAI-DEF terms (gated), Gemma 4, BF16, instruction
+# tuned: E4B (dense, ~4.5B effective + per-layer embeddings) and 26B-A4B (MoE, ~4B
+# active). Every file vLLM may read; revisions 394ee9f0 / 7b3cfd24.
+medgemma-2-e4b:
+  repo: google/medgemma-2-E4B-it
+  files:
+    chat_template.jinja: 0a2c8073c878ab1da004bee933a998606537bbb62016310352c7285c3f01c5b5
+    config.json: aa9b35f7e68b4ff8686f94ab7d9ca327906dd4a2a4b406ce3fa5560cceee0b86
+    generation_config.json: 098fa7dccb5c1cc397998b9ec6110e6ecf4863301b9d9ed3de46cdd5578a1ff8
+    model.safetensors: f6e91c28d320047ccdb62d5a066671ef66bf7674736671aa61d80899a900d291
+    processor_config.json: 8abe3a25412c8cc353b1eec6b333423f0e1d6f114b709dfe9981d81bcab1fefb
+    tokenizer.json: cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f
+    tokenizer_config.json: e1362ea24e613159d88c857b109c03d0f4e9e5134d3f6dbdc46a2a45caa8becf
+
+medgemma-2-26b-a4b:
+  repo: google/medgemma-2-26B-A4B-it
+  files:
+    chat_template.jinja: ae53464bf3be25802b3a5b37def7fd89667067d7577049b3b2d74c4d8de4c6d4
+    config.json: fc19d1cc21f109712e35840e80e824030070fba24e74756d375ae218a65ed7e8
+    generation_config.json: 098fa7dccb5c1cc397998b9ec6110e6ecf4863301b9d9ed3de46cdd5578a1ff8
+    model-00001-of-00002.safetensors: 8f584873ccc417950d8bb52d500d6164ceffbf987ccebb0de133f267ba5b7bb2
+    model-00002-of-00002.safetensors: 5a2b57639c1d71f64f7baa31a99b76dd3564d7c76547928e2b631431b3254e2b
+    model.safetensors.index.json: 803b9a166db8ba18f7e465ae4c1351b4f432647530dd8dac8289e01107afd299
+    processor_config.json: 8abe3a25412c8cc353b1eec6b333423f0e1d6f114b709dfe9981d81bcab1fefb
+    tokenizer.json: cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f
+    tokenizer_config.json: e1362ea24e613159d88c857b109c03d0f4e9e5134d3f6dbdc46a2a45caa8becf
+
 # --- Evaluation (eval/compose.yaml) ---
 # Exactly the files each metric's container opens under /models (traced, 2026-11-13);
 # CXR-Report-Metric also reads chexbert.pth (above).

@@ -69,3 +69,15 @@ medgemma-greedy:
     temperature: 0.0
     max_tokens: 2000
   seed: 20261203
+
+# MedGemma 2: greedy as for 1.5 (its card's default is temperature 1.0, top_p 0.95,
+# top_k 64, the generation_config values overridden here), thinking off (the template
+# default, explicit).
+medgemma2-greedy:
+  chat_template_kwargs: {enable_thinking: false}
+  params:
+    temperature: 0.0
+    top_p: 1.0
+    top_k: -1
+    max_tokens: 2000
+  seed: 20261203

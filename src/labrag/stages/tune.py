@@ -1,11 +1,14 @@
 """Stage ``tune``: a LoRA adapter for a generator, by SFT on the reports or GRPO with
-CXRMate-2's reward (the recipe's ``sft`` or ``grpo`` settings).
+CXRMate-2's reward (the recipe's ``sft`` or ``grpo`` settings); or, for SFT with
+``lora: null``, its full weights (the parameters matching the recipe's ``freeze``
+regex kept frozen).
 
 Writes ``adapters/train/<datasets>/<section>/<condition>/<prompt>/<model>.<config>/``
 (datasets joined by ``-``, the prompt artifacts' path otherwise, as generations' depth):
-checkpoints/<step>/ (adapter_model.safetensors, adapter_config.json: every saved
-step, for choosing one on val), log_history.jsonl (TRL's per-step log: rewards, KL,
-clip ratios, lengths).
+checkpoints/<step>/ (every saved step, for choosing one on val:
+adapter_model.safetensors + adapter_config.json, or for full fine-tuning the model's
+own files with the trained weights as one bf16 model.safetensors), log_history.jsonl
+(TRL's per-step log: rewards, KL, clip ratios, lengths).
 
 ``--prompts``: one train prompt artifact per dataset (build-prompts --experiment
 train), the same section, condition and prompt version; their train targets are the
@@ -28,11 +31,14 @@ import gzip
 import json
 import os
 import random
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
+import torch
 import yaml
+from safetensors.torch import load_file, save_file
 
 from labrag import artifacts, paths, serving, weights
 from labrag.data import DATASETS, JOINT, add_joint
@@ -74,6 +80,10 @@ def run(prompts: list[str], config: str, overwrite: bool = False) -> Path:
     if "vision" not in model_cfg:
         raise SystemExit(
             f"tune: {recipe['model']} has no vision (the prompts show images)"
+        )
+    if recipe["lora"] is None and (method != "sft" or not recipe.get("freeze")):
+        raise SystemExit(
+            "tune: full fine-tuning (lora: null) is SFT with a freeze regex"
         )
     section, condition, prompt = parts[0][2:]
     rel = (
@@ -130,6 +140,7 @@ def run(prompts: list[str], config: str, overwrite: bool = False) -> Path:
             trainer = {
                 "model": f"/models/{model_dir.relative_to(paths.MODELS_ROOT)}",
                 "lora": recipe["lora"],
+                "freeze": recipe.get("freeze"),
             }
             if method == "sft":
                 trainer["sft"] = recipe["sft"]
@@ -163,7 +174,10 @@ def run(prompts: list[str], config: str, overwrite: bool = False) -> Path:
                 if method == "grpo":
                     compose("logs", "grpo-reward", tag=images["tag"], check=False)
                 compose("down", "--timeout", "30", tag=images["tag"], check=False)
-            return publish_outputs(work / "out", out, images, len(rows), devices)
+            base = None if recipe["lora"] else base_files(model_cfg["weights"])
+            return publish_outputs(
+                work / "out", out, images, len(rows), devices, model_dir, base
+            )
 
     return artifacts.publish(rel, config_record, inputs, build, overwrite)
 
@@ -210,10 +224,28 @@ def write_inputs(
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def base_files(weights_name: str) -> list[str]:
+    """The model's files a full checkpoint copies: all but its weights."""
+    return [
+        f
+        for f in weights.load_config()[weights_name]["files"]
+        if not f.endswith(".safetensors") and f != "model.safetensors.index.json"
+    ]
+
+
 def publish_outputs(
-    trained: Path, out: Path, images: dict, n_studies: int, devices: list[str]
+    trained: Path,
+    out: Path,
+    images: dict,
+    n_studies: int,
+    devices: list[str],
+    model_dir: Path | None = None,
+    base: list[str] | None = None,
 ) -> dict:
-    """Every checkpoint's adapter files and the trainer's log into ``out``."""
+    """Every checkpoint and the trainer's log into ``out``: the adapter files, or with
+    ``base`` (full fine-tuning) the trained weights in bf16, the model's dtype, as one
+    model.safetensors next to ``base``'s files from ``model_dir`` (config, tokenizer,
+    processor, chat template: served exactly as the model is)."""
     steps = sorted(
         (int(d.name.rsplit("-", 1)[1]), d) for d in trained.glob("checkpoint-*")
     )
@@ -222,8 +254,23 @@ def publish_outputs(
     for step, d in steps:
         dest = out / "checkpoints" / str(step)
         dest.mkdir(parents=True)
-        for name in ("adapter_model.safetensors", "adapter_config.json"):
-            (dest / name).write_bytes((d / name).read_bytes())
+        if base is None:
+            for name in ("adapter_model.safetensors", "adapter_config.json"):
+                (dest / name).write_bytes((d / name).read_bytes())
+            continue
+        tensors = {}
+        for shard in sorted(d.glob("*.safetensors")):
+            tensors.update(load_file(shard))
+        if not tensors:
+            raise SystemExit(f"tune: {d} has no weights")
+        tensors = {
+            k: v.to(torch.bfloat16) if v.is_floating_point() else v
+            for k, v in tensors.items()
+        }
+        save_file(tensors, dest / "model.safetensors", metadata={"format": "pt"})
+        del tensors
+        for name in base:
+            shutil.copyfile(model_dir / name, dest / name)
     state = json.loads((steps[-1][1] / "trainer_state.json").read_text())
     with open(out / "log_history.jsonl", "w") as f:
         for entry in state["log_history"]:

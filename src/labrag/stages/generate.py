@@ -11,9 +11,10 @@ One server and one request queue serve every prompt artifact of the job, so a lo
 thinking tail is paid once. Built artifacts are skipped (no server if all are). No
 resume: a failed job publishes nothing. Configs: models, sampling, containers, weights.
 
-``--adapter``: a tune checkpoint (``adapters/<...>/<model>.<recipe>/checkpoints/<step>``,
-a LoRA adapter for --model) served with the model; its generations go to
-``<model>.<recipe>-step<step>.<sampling>`` instead of ``<model>.<sampling>``.
+``--adapter``: a tune checkpoint (``adapters/<...>/<model>.<recipe>/checkpoints/<step>``):
+a LoRA adapter for --model, served with the model, or full weights, served in its
+place; its generations go to ``<model>.<recipe>-step<step>.<sampling>`` instead of
+``<model>.<sampling>``.
 
 Prompts with an image (a record's ``image``, relative to the CXR root) need a model
 entry with ``vision``. Generate prepares the image (8-bit as for the encoder, shorter
@@ -98,11 +99,18 @@ def run(
     # Check every input before taking the GPU.
     model_dir, weights_record = weights.resolve(model_cfg["weights"])
     image = serving.image_record(model_cfg["container"])
-    lora, adapter_record = None, None
+    lora, adapter_record, served_dir = None, None, model_dir
     if adapter:
-        files = [f"checkpoints/{step}/{n}" for n in ADAPTER_FILES]
+        checkpoint = tune_dir / "checkpoints" / str(step)
+        if not checkpoint.is_dir():
+            raise SystemExit(f"MISSING: {checkpoint}")
+        if (checkpoint / "adapter_config.json").is_file():
+            files = [f"checkpoints/{step}/{n}" for n in ADAPTER_FILES]
+            lora = (tuned, checkpoint)
+        else:  # full weights (tune's lora: null): all the checkpoint's files
+            files = [f"checkpoints/{step}/{f.name}" for f in checkpoint.iterdir()]
+            served_dir = checkpoint
         adapter_record = artifacts.artifact_record(tune_dir, only=files)
-        lora = (tuned, tune_dir / "checkpoints" / str(step))
     loaded = []
     for prompt_rel, out, config in todo:
         prompt_dir = paths.SHARED_ROOT / prompt_rel
@@ -125,7 +133,11 @@ def run(
     tokenizer = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
     short_edge = model_cfg.get("vision", {}).get("short_edge")
     with serving.vllm_server(
-        model, model_dir, image, model_cfg["serve_args"], lora
+        model if served_dir == model_dir else tuned,
+        served_dir,
+        image,
+        model_cfg["serve_args"],
+        lora,
     ) as server:
         started = artifacts.now()
         t0 = time.monotonic()

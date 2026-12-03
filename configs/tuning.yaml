@@ -2,7 +2,8 @@
 # (configs/models.yaml: weights, image size), the sampler (configs/sampling.yaml: GRPO's
 # rollouts, its max_tokens replaced by grpo.max_completion_length; SFT takes only its
 # thinking switch, for the chat template), the studies (null = all of the prompts' train
-# targets; or n drawn with seed), the LoRA adapter (peft.LoraConfig), and either TRL's
+# targets; or n drawn with seed), the LoRA adapter (peft.LoraConfig; null = full
+# fine-tuning, SFT only, the parameters matching `freeze` kept frozen), and either TRL's
 # SFTConfig (sft) or the reward weights and TRL's GRPOConfig (grpo). Changing an entry
 # changes the artifacts' config.
 
@@ -234,29 +235,47 @@ sft-no-thinking-lr3e-4:
     <<: *sft-lr-check-sft
     learning_rate: 3.0e-4
 
-# MedGemma 1.5 4B pilot: does labrag's context help a tuned VLM? The thinking-off SFT
-# recipe (sft-no-thinking, lr 1e-4) on labrag vs no-context prompts, the same studies
-# as the CXRMate-2 pilot (configs/baseline-tuning.yaml cxrmate-2-sft-pilot: tune's
-# rows are that stage's sorted (dataset, study id) list, so the seed draws the same
-# 67,784) and its global batch of 4 (2 GPUs x 2) = 16,946 steps; a checkpoint each
-# quarter. LoRA on the language model's linear layers (Gemma 3's names; vision frozen).
+# MedGemma 1.5 4B pilot: does labrag's context help a tuned VLM? Full SFT, as
+# CXRMate-2's own (all but the vision encoder: fp32 weights under bf16 autocast), the
+# thinking-off SFT recipe otherwise, at lr 1e-5 (the CXRMate-2 pilot's: upstream's
+# 5e-5 from scratch / 5 for a continuation), on labrag vs no-context prompts. The same
+# studies as the CXRMate-2 pilot (configs/baseline-tuning.yaml cxrmate-2-sft-pilot:
+# tune's rows are that stage's sorted (dataset, study id) list, so the seed draws the
+# same 67,784) and its global batch of 4 (2 GPUs x 2) = 16,946 steps; a checkpoint
+# each quarter, weights only (no resume, so no optimizer state).
 medgemma-sft-pilot: &medgemma-sft
   <<: *sft-no-thinking
   model: medgemma-1.5-4b-vision
   sampling: medgemma-greedy
   studies: {n: 67784, seed: 0}
-  lora: &medgemma-lora
-    <<: *lora
-    target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)'
-  sft:
+  lora: null
+  freeze: 'model\.vision_tower\..*'
+  sft: &medgemma-sft-sft
     <<: *sft
+    learning_rate: 1.0e-5
     save_steps: 4237
+    save_only_model: true
 
 # The same, 32 studies on 2 GPUs = 8 steps, a checkpoint every 4: does it run (and
-# does vLLM serve the adapter), how long is a step.
+# does vLLM serve the checkpoint), how long is a step.
 medgemma-sft-smoke:
   <<: *medgemma-sft
   studies: {n: 32, seed: 0}
+  sft:
+    <<: *medgemma-sft-sft
+    warmup_steps: 0
+    save_steps: 4
+
+# The smoke with the LoRA recipe (sft-no-thinking's, on Gemma 3's language-model
+# names, lr 1e-4): does our SFT under-generate with MedGemma as with Qwen3.5?
+medgemma-sft-lora-smoke:
+  <<: *sft-no-thinking
+  model: medgemma-1.5-4b-vision
+  sampling: medgemma-greedy
+  studies: {n: 32, seed: 0}
+  lora:
+    <<: *lora
+    target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)'
   sft:
     <<: *sft
     warmup_steps: 0

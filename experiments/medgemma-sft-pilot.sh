@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # MedGemma 1.5 4B SFT pilot (configs/tuning.yaml medgemma-sft-pilot): does labrag's
-# context help a tuned VLM? Thinking-off SFT recipe, LoRA, lr 1e-4, on the CXRMate-2
+# context help a tuned VLM? Full SFT (vision encoder frozen), lr 1e-5, on the CXRMate-2
 # pilot's 67,784 train studies, the same for both arms; 2 GPUs per arm (one NVLink
 # pair each, both arms at once on kg35-nvl01: rail 0 labrag, rail 1 no-context). Each
 # checkpoint (each quarter: 4237 ... 16946) generated on the selection set (MIMIC +

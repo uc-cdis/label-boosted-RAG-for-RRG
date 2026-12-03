@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 
 import numpy as np
-from openai import AsyncOpenAI
+from openai import APIConnectionError, APITimeoutError, AsyncOpenAI
 from tokenizers import Tokenizer
 from tqdm import tqdm
 
@@ -41,6 +41,9 @@ from labrag.prompts import IMAGE_PART
 
 ADAPTER_FILES = ("adapter_model.safetensors", "adapter_config.json")  # what vLLM reads
 CONCURRENCY = 256  # requests in flight; vLLM batches them
+# A dropped connection (no response) is resent: the seed fixes the output. Timeouts
+# aren't: the client's own max_retries stays 0.
+CONNECTION_RETRIES = 3
 REQUEST_TIMEOUT_S = 3 * 3600
 # vLLM is served without authentication, but the OpenAI client requires some value.
 NO_AUTH = "none"
@@ -297,15 +300,29 @@ async def _generate(
             messages = await asyncio.to_thread(
                 request_messages, row, cxr_root, short_edge
             )
-            sent = time.monotonic()
-            resp = await client.chat.completions.create(
-                model=model,
-                messages=messages,
-                n=1,
-                seed=sampling["seed"],
-                extra_body=body,
-                **known,
-            )
+            for attempt in range(CONNECTION_RETRIES + 1):
+                sent = time.monotonic()
+                try:
+                    resp = await client.chat.completions.create(
+                        model=model,
+                        messages=messages,
+                        n=1,
+                        seed=sampling["seed"],
+                        extra_body=body,
+                        **known,
+                    )
+                    break
+                except APITimeoutError:
+                    raise
+                except APIConnectionError as e:
+                    if attempt == CONNECTION_RETRIES:
+                        raise
+                    print(
+                        f"{row['study_id']}: connection error ({e.__cause__!r}), "
+                        f"resending ({attempt + 1}/{CONNECTION_RETRIES})",
+                        flush=True,
+                    )
+                    await asyncio.sleep(2**attempt)
             done = time.monotonic()
         bar.update()
         choice = resp.choices[0]

@@ -190,3 +190,81 @@ def test_parse_adapter_reads_step_and_recipe_and_checks_the_model(
         generate.parse_adapter(f"{rel}/checkpoints/500", "other")
     with pytest.raises(SystemExit, match="--adapter is"):
         generate.parse_adapter(rel, "m")
+
+
+def _ok(body):
+    return httpx.Response(
+        200,
+        json={
+            "id": "c",
+            "object": "chat.completion",
+            "created": 0,
+            "model": body["model"],
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "Report."},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        },
+    )
+
+
+def _run_with(monkeypatch, handler):
+    real = generate.AsyncOpenAI
+    monkeypatch.setattr(
+        generate,
+        "AsyncOpenAI",
+        lambda **kw: real(
+            **kw, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        ),
+    )
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(generate.asyncio, "sleep", lambda s: real_sleep(0))
+    sampling = serving.load_config("sampling")["medgemma-greedy"]
+    rows = [
+        {"study_id": "a", "set": "val", "messages": [{"role": "user", "content": "x"}]}
+    ]
+    return asyncio.run(
+        generate._generate("http://test/v1", "m", sampling, rows, FakeTokenizer())
+    )
+
+
+@pytest.mark.parametrize("drops", [1, generate.CONNECTION_RETRIES])
+def test_dropped_connections_are_resent(monkeypatch, drops):
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) <= drops:
+            raise httpx.ReadError("connection reset", request=request)
+        return _ok(json.loads(request.content))
+
+    out = _run_with(monkeypatch, handler)
+    assert len(calls) == drops + 1 and out[0]["report"] == "Report."
+
+
+def test_connection_errors_fail_after_the_retries(monkeypatch):
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        raise httpx.ReadError("connection reset", request=request)
+
+    with pytest.raises(generate.APIConnectionError):
+        _run_with(monkeypatch, handler)
+    assert len(calls) == generate.CONNECTION_RETRIES + 1
+
+
+def test_timeouts_are_not_resent(monkeypatch):
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    with pytest.raises(generate.APITimeoutError):
+        _run_with(monkeypatch, handler)
+    assert len(calls) == 1

@@ -280,3 +280,31 @@ medgemma-sft-lora-smoke:
     <<: *sft
     warmup_steps: 0
     save_steps: 4
+
+# MedGemma 2 26B-A4B pilot: the MedGemma 1.5 pilot's question (labrag vs no-context,
+# the same 67,784 studies, global batch 4 = 16,946 steps, a checkpoint each quarter) on
+# the best frozen MedGemma. LoRA, as full SFT of 26B needs ~400 GB of optimizer state:
+# the thinking-off SFT recipe's (r 32, lr 1e-4) on attention and the dense MLP of
+# every language-model layer; the experts and the router stay frozen (vLLM 0.32 serves
+# expert LoRA only in a separate adapter format).
+medgemma2-26b-sft-lora-pilot: &medgemma2-26b-sft
+  <<: *sft-no-thinking
+  model: medgemma-2-26b-a4b-vision
+  sampling: medgemma2-greedy
+  studies: {n: 67784, seed: 0}
+  lora:
+    <<: *lora
+    target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)'
+  sft: &medgemma2-26b-sft-sft
+    <<: *sft
+    save_steps: 4237
+
+# The same, 32 studies on 2 GPUs = 8 steps, a checkpoint every 4: does it run (and
+# does vLLM serve the adapter), how long is a step.
+medgemma2-26b-sft-lora-smoke:
+  <<: *medgemma2-26b-sft
+  studies: {n: 32, seed: 0}
+  sft:
+    <<: *medgemma2-26b-sft-sft
+    warmup_steps: 0
+    save_steps: 4

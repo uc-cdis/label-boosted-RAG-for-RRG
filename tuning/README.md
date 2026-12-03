@@ -1,6 +1,6 @@
 # LLM fine-tuning
 
-A LoRA adapter (or, for SFT, full weights) for a generator with the image (Qwen3.5-27B, MedGemma 1.5 4B), trained by CXRMate-2's
+A LoRA adapter (or, for SFT, full weights) for a generator with the image (Qwen3.5-27B, MedGemma 1.5 4B, MedGemma 2 26B-A4B), trained by CXRMate-2's
 recipe (Nicolson et al. 2026): SFT on the reports, then GRPO with its reward, so a tuned
 LaB-RAG can be compared with CXRMate-2 trained the same way. Recipes: [configs/tuning.yaml](../configs/tuning.yaml)
 (which upstream settings we keep and which differ, and why).

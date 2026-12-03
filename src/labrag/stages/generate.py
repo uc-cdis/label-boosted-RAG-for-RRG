@@ -41,8 +41,9 @@ from labrag.prompts import IMAGE_PART
 
 ADAPTER_FILES = ("adapter_model.safetensors", "adapter_config.json")  # what vLLM reads
 CONCURRENCY = 256  # requests in flight; vLLM batches them
-# A dropped connection (no response) is resent: the seed fixes the output. Timeouts
-# aren't: the client's own max_retries stays 0.
+# A dropped connection (no response) is resent: it got no output, so the resend is the
+# request's only one (as any request, batch-dependent: the server isn't batch-invariant).
+# Timeouts aren't resent: the client's own max_retries stays 0.
 CONNECTION_RETRIES = 3
 REQUEST_TIMEOUT_S = 3 * 3600
 # vLLM is served without authentication, but the OpenAI client requires some value.

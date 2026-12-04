@@ -81,3 +81,22 @@ medgemma2-greedy:
     top_k: -1
     max_tokens: 2000
   seed: 20261203
+
+# MedGemma 2 with its card's sampling (= generation_config.json, also used for the
+# card's benchmarks), thinking off, the same cap as greedy.
+medgemma2-card: &medgemma2-card
+  chat_template_kwargs: {enable_thinking: false}
+  params:
+    temperature: 1.0
+    top_p: 0.95
+    top_k: 64
+    max_tokens: 2000
+  seed: 20261204
+
+medgemma2-card-seed2:
+  <<: *medgemma2-card
+  seed: 20261205
+
+medgemma2-card-seed3:
+  <<: *medgemma2-card
+  seed: 20261206

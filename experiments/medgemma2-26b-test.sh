@@ -4,12 +4,12 @@
 # LLM cell of core-test.sh on its prompts, one greedy run per cell, the full metric
 # suite, one compare per dataset. Prompts exist (core-test.sh) except MIMIC
 # labrag-shuffled (not built yet), so that cell is RexG only. The templates are
-# model-free: their existing scores are shown in the compare, not rerun. Any node
-# (weights on all four).
+# model-free: their existing scores are shown in the compare, not rerun. All jobs on
+# kg35-nvl01.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-s() { slurm/submit.sh --parsable --kill-on-invalid-dep=yes "$@"; }
+s() { slurm/submit.sh --parsable --kill-on-invalid-dep=yes -w kg35-nvl01 "$@"; }
 SET=test
 MODEL=medgemma-2-26b-a4b-vision
 SAMPLING=medgemma2-greedy

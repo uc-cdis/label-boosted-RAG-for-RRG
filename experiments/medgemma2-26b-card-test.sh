@@ -4,12 +4,12 @@
 # with frozen MedGemma 2 26B-A4B (thinking off, the image at 1,120 tokens), generate +
 # evaluate (full suite) per seed, one compare per dataset pooling each cell's seeds.
 # Prompts exist (core-test.sh) except MIMIC labrag-shuffled, so that cell is RexG
-# only. The templates are model-free: their existing scores are shown, not rerun. All
-# jobs on kg35-nvl01.
+# only. The templates are model-free: their existing scores are shown, not rerun. GPU
+# jobs on rail-1 GPUs (2-3) only, any node.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-s() { slurm/submit.sh --parsable --kill-on-invalid-dep=yes -w kg35-nvl01 "$@"; }
+s() { slurm/submit.sh --parsable --kill-on-invalid-dep=yes "$@"; }
 SET=test
 MODEL=medgemma-2-26b-a4b-vision
 SAMPLING="medgemma2-card medgemma2-card-seed2 medgemma2-card-seed3"
@@ -32,8 +32,8 @@ for dataset in mimic rexgradient; do
     local runs="" gen g e
     for sampling in $SAMPLING; do
       gen=$F/$2/$MODEL.$sampling/$SET
-      g=$(s --gres=gpu:1 -- labrag generate --prompts $F/$2 --set $SET --model $MODEL --sampling $sampling)
-      e=$(s -d afterok:$g --gres=gpu:1 -- labrag evaluate --generations $gen)
+      g=$(s --gres=gpu:h200_rail1:1 -- labrag generate --prompts $F/$2 --set $SET --model $MODEL --sampling $sampling)
+      e=$(s -d afterok:$g --gres=gpu:h200_rail1:1 -- labrag evaluate --generations $gen)
       ids+=" $dataset $1 $sampling $g $e"
       dep+=":$e"
       runs+=",$gen"

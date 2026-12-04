@@ -434,13 +434,15 @@ on their own.
 ### 3.7 Same-reader retrieval (MIMIC-CXR, current configuration)
 
 **Table 4. Same-reader retrieval, MIMIC-CXR test (n = 1,549), paired differences.**
+GREEN false / missing and CRIMSON false / missing are errors per study (negative =
+fewer errors).
 
-| Contrast | GREEN | CRIMSON | RaTEScore | RadGraph F1 |
-|---|---|---|---|---|
-| RO-SR − RO | +.017 [+.012, +.022] | +.014 [+.003, +.026] | +.011 [+.009, +.014] | +.025 [+.021, +.029] |
-| LaB-RAG-SR − LaB-RAG | +.008 [+.003, +.012] | −.004 [−.014, +.007] | +.013 [+.011, +.016] | +.025 [+.021, +.029] |
-| LaB-RAG-SR − RO-SR | −.001 [−.007, +.005] | +.033 [+.013, +.051] | +.006 [+.003, +.009] | +.005 [+.001, +.009] |
-| LaB-RAG − RO (all readers) | +.009 [+.003, +.015] | +.051 [+.033, +.068] | +.004 [+.001, +.007] | +.005 [+.001, +.008] |
+| Contrast | Dataset | GREEN | CRIMSON | RaTEScore | RadGraph F1 | 1/RadCliQ-v1 | GREEN false | GREEN missing | CRIMSON false | CRIMSON missing |
+|---|---|---|---|---|---|---|---|---|---|---|
+| RO-SR − RO (same-reader examples) | MIMIC | +.017 [+.012, +.022] | +.014 [+.003, +.026] | +.011 [+.009, +.014] | +.025 [+.021, +.029] | +.077 [+.065, +.090] | −.053 [−.090, −.016] | −.051 [−.088, −.014] | −.076 [−.131, −.020] | −.024 [−.083, +.028] |
+| LaB-RAG-SR − LaB-RAG (same-reader examples, labels shown) | MIMIC | +.008 [+.003, +.012] | −.004 [−.014, +.007] | +.013 [+.011, +.016] | +.025 [+.021, +.029] | +.091 [+.077, +.105] | −.028 [−.062, +.007] | −.037 [−.073, −.002] | −.042 [−.088, +.006] | +.032 [−.004, +.067] |
+| LaB-RAG-SR − RO-SR (labels, same-reader examples) | MIMIC | −.001 [−.007, +.005] | +.033 [+.013, +.051] | +.006 [+.003, +.009] | +.005 [+.001, +.009] | +.057 [+.041, +.074] | −.120 [−.165, −.076] | +.027 [−.013, +.068] | −.252 [−.331, −.171] | −.068 [−.126, −.009] |
+| LaB-RAG − RO (labels, all readers) | MIMIC | +.009 [+.003, +.015] | +.051 [+.033, +.068] | +.004 [+.001, +.007] | +.005 [+.001, +.008] | +.043 [+.030, +.057] | −.145 [−.192, −.099] | +.013 [−.031, +.058] | −.286 [−.362, −.208] | −.123 [−.191, −.060] |
 
 The val pattern mostly holds in the current configuration: same-reader examples raise
 GREEN, RaTEScore and RadGraph in both conditions, but CRIMSON much less (RO, +.014) or

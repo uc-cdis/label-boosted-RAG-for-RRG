@@ -5,15 +5,15 @@
 # the same for both arms; 2 GPUs per arm (one NVLink pair each: rail 0 labrag, rail 1
 # no-context). Each checkpoint (each quarter: 4237 ... 16946) generated on the
 # selection set (MIMIC + ReXGradient, 400 each) with the arm's own prompts, scored by
-# RaTEScore and GREEN. Step 0 = the frozen model, medgemma2-selection.sh. Prompts
-# exist. Any node (weights on all four).
+# RaTEScore and GREEN, card sampling (seed 1). Step 0 = the frozen model with card
+# sampling, medgemma2-sampling-val.sh. Prompts exist. Any node (weights on all four).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 s() { slurm/submit.sh --parsable --kill-on-invalid-dep=yes "$@"; }
 SET=val
 MODEL=medgemma-2-26b-a4b-vision
-SAMPLING=medgemma2-greedy
+SAMPLING=medgemma2-card
 RECIPE=medgemma2-26b-sft-lora-pilot
 JOINT=findings+impression
 POOL=chexpertplus-mimic-rexgradient

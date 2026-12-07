@@ -2,11 +2,12 @@
 # MedGemma 2 26B-A4B LoRA SFT pilot (configs/tuning.yaml medgemma2-26b-sft-lora-pilot):
 # does labrag's context help a tuned VLM, on the best frozen MedGemma? LoRA on
 # attention + the dense MLP, lr 1e-4, on the CXRMate-2 pilot's 67,784 train studies,
-# the same for both arms; 2 GPUs per arm (one NVLink pair each: rail 0 labrag, rail 1
-# no-context). Each checkpoint (each quarter: 4237 ... 16946) generated on the
-# selection set (MIMIC + ReXGradient, 400 each) with the arm's own prompts, scored by
-# RaTEScore and GREEN, card sampling (seed 1). Step 0 = the frozen model with card
-# sampling, medgemma2-sampling-val.sh. Prompts exist. Any node (weights on all four).
+# the same for both arms; 4 GPUs per arm, one DDP run over 2 nodes x one rail's NVLink
+# pair (rail 0 labrag, rail 1 no-context: both arms fit on the same 2 nodes). Each
+# checkpoint (each quarter: 4237 ... 16946) generated on the selection set (MIMIC +
+# ReXGradient, 400 each) with the arm's own prompts, scored by RaTEScore and GREEN,
+# card sampling (seed 1). Step 0 = the frozen model with card sampling,
+# medgemma2-sampling-val.sh. Prompts exist. Any nodes (weights on all four).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -29,7 +30,7 @@ for item in labrag=$LB no-context=$NC; do
   train="" prompts=""
   for dataset in chexpertplus mimic rexgradient; do train+=" train/$dataset/$JOINT/$dir"; done
   for dataset in mimic rexgradient; do prompts+=" selection/$dataset/$JOINT/$dir"; done
-  t=$(s --gres=gpu:h200_rail$rail:2 --cpus-per-task=72 --mem=256G -- labrag tune --prompts$train --config $RECIPE)
+  t=$(s -N2 --ntasks-per-node=1 --gres=gpu:h200_rail$rail:2 --cpus-per-task=144 --mem=256G -- labrag tune --prompts$train --config $RECIPE)
   ids+=" $cond.train $t"
   for step in $STEPS; do
     name=$MODEL.$RECIPE-step$step

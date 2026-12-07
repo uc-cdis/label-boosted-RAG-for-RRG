@@ -7,7 +7,7 @@
 #
 # Images are tagged with the commit (LABRAG_COMMIT; "dev" by hand); each job is its own
 # compose project. No outside network: weights come from /models (read-only); only the
-# trainer and the reward service share a network.
+# trainer and the reward service share a network (trainer-nodes: the host's, for NCCL).
 
 name: labrag-tuning
 
@@ -20,6 +20,25 @@ x-models: &models
   bind:
     create_host_path: false
 
+# The trainer's container, shared by its two services.
+x-trainer: &trainer
+  image: labrag/trainer:${LABRAG_COMMIT:-dev}
+  init: true  # PID 1 ignores a SIGTERM it has no handler for: the init passes it on
+  volumes: [*models]
+  gpus:
+    - driver: nvidia
+      device_ids: ["${CUDA_VISIBLE_DEVICES:-unset}"]
+  ipc: host  # NCCL and vLLM shared memory, as the generators' server
+  environment:
+    - OMP_NUM_THREADS  # torch threads per process
+    - HOME=/tmp
+    - USER=labrag
+    - HF_HUB_OFFLINE=1
+    - HF_DATASETS_OFFLINE=1
+    - VLLM_NO_USAGE_STATS=1
+    - DO_NOT_TRACK=1
+    - TOKENIZERS_PARALLELISM=false
+
 networks:
   reward:
     internal: true
@@ -29,30 +48,26 @@ services:
   # each, the script given to python3: grpo.py (vLLM colocated) or sft.py. Compile
   # caches stay in the container; USER for getpass (the uid has no passwd entry).
   trainer:
-    image: labrag/trainer:${LABRAG_COMMIT:-dev}
+    <<: *trainer
     build:
       context: trainer
       additional_contexts:
         labrag: ../src/labrag
-    init: true  # PID 1 ignores a SIGTERM it has no handler for: the init passes it on
     networks: [reward]
-    volumes: [*models]
-    gpus:
-      - driver: nvidia
-        device_ids: ["${CUDA_VISIBLE_DEVICES:-unset}"]
-    ipc: host  # NCCL and vLLM shared memory, as the generators' server
     depends_on:
       grpo-reward:
         condition: service_healthy
-    environment:
-      - OMP_NUM_THREADS  # torch threads per process
-      - HOME=/tmp
-      - USER=labrag
-      - HF_HUB_OFFLINE=1
-      - HF_DATASETS_OFFLINE=1
-      - VLLM_NO_USAGE_STATS=1
-      - DO_NOT_TRACK=1
-      - TOKENIZERS_PARALLELISM=false
+
+  # The trainer as one node of a multi-node SFT run (tune's build_on_nodes; the
+  # trainer's image): the host's network (rendezvous and NCCL reach the other nodes)
+  # and its RDMA devices (NCCL over RoCE, pinned memory), no reward service.
+  trainer-nodes:
+    <<: *trainer
+    network_mode: host
+    devices: [/dev/infiniband]
+    cap_add: [IPC_LOCK]
+    ulimits:
+      memlock: -1
 
   # CXRMate-2's rewards (upstream rewards.py + RaTEScore) on the job's first GPU, next
   # to that GPU's trainer process (a few GB).

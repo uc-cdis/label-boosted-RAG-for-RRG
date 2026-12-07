@@ -1,10 +1,14 @@
 """tune stage: recipes and inputs (no GPU, no Docker)."""
 
+import importlib.util
 import json
+import sys
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 import torch
+import yaml
 from safetensors.torch import load_file, save_file
 
 from labrag import serving
@@ -113,3 +117,46 @@ def test_full_fine_tuning_is_sft_with_a_freeze_regex(monkeypatch):
     monkeypatch.setattr(tune, "load_config", lambda: {"x": recipe})
     with pytest.raises(SystemExit, match="full fine-tuning"):
         tune.run(["train/mimic/findings+impression/labrag.x/joint-simple"], "x")
+
+
+def test_a_multi_node_job_needs_one_rails_pair():
+    assert tune.rail_nic(["0", "1"]) == "rocep80s0"
+    assert tune.rail_nic(["3", "2"]) == "rocep203s0"
+    with pytest.raises(SystemExit, match="aren't on one rail"):
+        tune.rail_nic(["1", "2"])
+
+
+def test_trainer_nodes_is_the_trainer_on_the_hosts_network():
+    services = yaml.safe_load(tune.COMPOSE_FILE.read_text())["services"]
+    trainer, nodes = services[tune.TRAINER], services[tune.TRAINER_NODES]
+    for key in ("image", "gpus", "volumes", "environment", "ipc", "init"):
+        assert nodes[key] == trainer[key]
+    assert nodes["network_mode"] == "host"
+    assert "networks" not in nodes and "depends_on" not in nodes
+
+
+def test_launch_spans_the_nodes_of_nodes_json(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "launch", tune.COMPOSE_FILE.parent / "trainer" / "launch.py"
+    )
+    launch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launch)
+    cmds = []
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(
+        launch.subprocess,
+        "run",
+        lambda cmd: cmds.append(cmd) or SimpleNamespace(returncode=0),
+    )
+    for nodes in (None, {"count": 2, "rank": 1, "main": "10.0.0.1", "port": 31000}):
+        if nodes:
+            (tmp_path / "nodes.json").write_text(json.dumps(nodes))
+        monkeypatch.setattr(sys, "argv", ["sft.py", str(tmp_path)])
+        with pytest.raises(SystemExit):
+            launch.as_workers("sft.py")
+    single, multi = (" ".join(c) for c in cmds)
+    assert "--num_processes 2 --num_machines 1 " in single
+    assert (
+        "--num_processes 4 --num_machines 2 --machine_rank 1 "
+        "--main_process_ip 10.0.0.1 --main_process_port 31000 "
+    ) in multi

@@ -7,7 +7,10 @@
 
 FROM vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
 
+# libibverbs + its providers: NCCL's RoCE transport for multi-node SFT (without them it
+# falls back to TCP sockets)
 RUN apt-get update && apt-get install -y --no-install-recommends patch \
+        libibverbs1 ibverbs-providers \
     && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt /opt/labrag/requirements.txt
 # The image's own pins are the constraints; new packages as of the day pinned. pip check

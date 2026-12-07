@@ -20,6 +20,8 @@ LaB-RAG can be compared with CXRMate-2 trained the same way. Recipes: [configs/t
   3-grams) from upstream's own `rewards.py` and RaTEScore, unpatched, in CXRMate-2's
   env ([reward/requirements.txt](reward/requirements.txt)), over HTTP on a network only
   the trainer shares ([reward/server.py](reward/server.py)).
+- `trainer-nodes`: the trainer's image as one node of a multi-node SFT run, on the
+  host's network with its RDMA devices.
 
 ## How they run
 `labrag tune --prompts <train prompt artifacts> --config <recipe>` checks the inputs
@@ -28,6 +30,9 @@ node-local disk, builds both images from the checkout (tagged with the commit), 
 the trainer on every GPU of the job (one process each, [trainer/launch.py](trainer/launch.py))
 and publishes the adapter checkpoints to
 `adapters/train/<datasets>/<section>/<condition>/<prompt>/<model>.<recipe>/`.
+SFT also spans nodes (`sbatch -N<n> --ntasks-per-node=1 --gres=gpu:h200_rail<0|1>:2`):
+each node prepares its own inputs and runs `trainer-nodes`, one DDP run with NCCL on
+that rail's NIC; node 0 publishes.
 Containers need Docker, so they run in Slurm jobs, never in the dev container.
 
 ## Rules

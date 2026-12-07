@@ -286,7 +286,8 @@ medgemma-sft-lora-smoke:
 # the best frozen MedGemma. LoRA, as full SFT of 26B needs ~400 GB of optimizer state:
 # the thinking-off SFT recipe's (r 32, lr 1e-4) on attention and the dense MLP of
 # every language-model layer; the experts and the router stay frozen (vLLM 0.32 serves
-# expert LoRA only in a separate adapter format).
+# expert LoRA only in a separate adapter format). 4 GPUs (2 nodes x one rail's pair),
+# no accumulation: one study per GPU per step (batching pads to the longest).
 medgemma2-26b-sft-lora-pilot: &medgemma2-26b-sft
   <<: *sft-no-thinking
   model: medgemma-2-26b-a4b-vision
@@ -297,14 +298,26 @@ medgemma2-26b-sft-lora-pilot: &medgemma2-26b-sft
     target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)'
   sft: &medgemma2-26b-sft-sft
     <<: *sft
+    gradient_accumulation_steps: 1
     save_steps: 4237
 
-# The same, 32 studies on 2 GPUs = 8 steps, a checkpoint every 4: does it run (and
-# does vLLM serve the adapter), how long is a step.
+# The same, 32 studies on 2 GPUs (one node) with accumulation 2 = 8 steps, a checkpoint
+# every 4: does it run (and does vLLM serve the adapter), how long is a step.
 medgemma2-26b-sft-lora-smoke:
   <<: *medgemma2-26b-sft
   studies: {n: 32, seed: 0}
   sft:
     <<: *medgemma2-26b-sft-sft
+    gradient_accumulation_steps: 2
     warmup_steps: 0
     save_steps: 4
+
+# The pilot's recipe on 128 studies over 2 nodes (4 GPUs) = 32 steps, a checkpoint every
+# 16: does the multi-node run work (NCCL on the rail's NIC), how long is a step.
+medgemma2-26b-sft-lora-nodes-smoke:
+  <<: *medgemma2-26b-sft
+  studies: {n: 128, seed: 0}
+  sft:
+    <<: *medgemma2-26b-sft-sft
+    warmup_steps: 0
+    save_steps: 16

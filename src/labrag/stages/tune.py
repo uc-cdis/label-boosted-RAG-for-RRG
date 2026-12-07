@@ -23,16 +23,23 @@ checkout and tagged with the commit: TRL's GRPOTrainer on every GPU of the job (
 vLLM colocated), CXRMate-2's rewards next to it; SFT runs TRL's SFTTrainer from the
 trainer's image alone. Work happens on node-local disk; the artifact is published once
 at the end. No resume across jobs.
+
+SFT also runs on several nodes (sbatch -N<n> --ntasks-per-node=1 with one rail's pair
+on each, --gres=gpu:h200_rail<0|1>:2): one DDP run over all their GPUs, NCCL on that
+rail's NIC; each node prepares its own /work (build_on_nodes).
 """
 
 import concurrent.futures
 import fcntl
 import gzip
+import hashlib
 import json
 import os
 import random
 import shutil
+import socket
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -47,6 +54,9 @@ from labrag.stages.generate import image_png
 
 COMPOSE_FILE = paths.REPO_ROOT / "tuning" / "compose.yaml"
 TRAINER = "trainer"  # runs /opt/labrag/<method>.py
+TRAINER_NODES = "trainer-nodes"  # the same image, one node of a multi-node run
+# Cluster topology (temp/cluster-notes.md §3): each rail's NIC and its NVLink pair.
+RAIL_NICS = {"rocep80s0": {"0", "1"}, "rocep203s0": {"2", "3"}}
 SERVICES = {"grpo": (TRAINER, "grpo-reward"), "sft": (TRAINER,)}
 REWARD_PORT = 8000  # compose.yaml's grpo-reward command
 # what the reward service loads: upstream's models by hub id (server.py) + the ARN
@@ -64,7 +74,8 @@ def load_config() -> dict:
     return yaml.safe_load((paths.CONFIGS_DIR / "tuning.yaml").read_text())
 
 
-def run(prompts: list[str], config: str, overwrite: bool = False) -> Path:
+def plan(prompts: list[str], config: str) -> dict:
+    """The recipe, its checks and the artifact's path and config (no data read)."""
     recipe = load_config()[config]
     method = "sft" if "sft" in recipe else "grpo"
     services = SERVICES[method]
@@ -90,8 +101,7 @@ def run(prompts: list[str], config: str, overwrite: bool = False) -> Path:
         f"adapters/train/{'-'.join(sorted(datasets))}/{section}/{condition}/{prompt}/"
         f"{recipe['model']}.{config}"
     )
-    params = {k: v for k, v in sampling["params"].items() if k != "max_tokens"}
-    config_record = {
+    record = {
         "stage": "tune",
         "prompts": [f"prompts/{r}" for r in sorted(rels)],
         "recipe": {"name": config, **recipe},
@@ -100,86 +110,272 @@ def run(prompts: list[str], config: str, overwrite: bool = False) -> Path:
         "image": {"short_edge": model_cfg["vision"]["short_edge"], "as": "generate"},
         "images": image_sources(services),
     }
-    if artifacts.is_built(rel, config_record, overwrite):
-        return paths.SHARED_ROOT / rel
+    return {
+        "recipe": recipe,
+        "method": method,
+        "services": services,
+        "model_cfg": model_cfg,
+        "sampling": sampling,
+        "rels": sorted(rels),
+        "section": section,
+        "rel": rel,
+        "record": record,
+    }
 
-    # Check every input before taking the GPUs.
+
+def gather(plan: dict) -> tuple[dict, list[dict], Path]:
+    """The inputs' provenance, the train rows (prompt, image, target) and the model's
+    weights dir; SystemExit on anything missing."""
+    recipe, method = plan["recipe"], plan["method"]
     inputs = {"prompts": {}, "weights": {}}
     rows = []
-    for r in sorted(rels):
+    for r in plan["rels"]:
         prompt_dir = paths.SHARED_ROOT / "prompts" / r
         inputs["prompts"][r] = artifacts.artifact_record(prompt_dir)
         with gzip.open(prompt_dir / "prompts.jsonl.gz", "rt") as f:
             train = [x for line in f if (x := json.loads(line))["set"] == "train"]
         if method == "sft":
-            add_targets(train, r.split("/")[1], section)
+            add_targets(train, r.split("/")[1], plan["section"])
         rows += train
     if recipe["studies"]:
         rng = random.Random(recipe["studies"]["seed"])
         rows = rng.sample(rows, recipe["studies"]["n"])
-    model_dir, inputs["weights"]["model"] = weights.resolve(model_cfg["weights"])
+    model_dir, inputs["weights"]["model"] = weights.resolve(
+        plan["model_cfg"]["weights"]
+    )
     for name in REWARD_WEIGHTS if method == "grpo" else ():
         inputs["weights"][name] = weights.resolve(name)[1]
     missing = [x["image"] for x in rows if not (paths.CXR_ROOT / x["image"]).is_file()]
     if missing:
         raise SystemExit(f"tune: {len(missing)} images missing: {missing[:3]}")
+    return inputs, rows, model_dir
+
+
+def run(prompts: list[str], config: str, overwrite: bool = False) -> Path:
+    p = plan(prompts, config)
+    if artifacts.is_built(p["rel"], p["record"], overwrite):
+        return paths.SHARED_ROOT / p["rel"]
+
+    # Check every input before taking the GPUs.
+    inputs, rows, model_dir = gather(p)
     devices = serving.gpu_devices()
+    nodes = job_nodes()
+    if len(nodes) > 1 and p["method"] != "sft":
+        raise SystemExit("tune: only SFT runs on several nodes")
+    base = None if p["recipe"]["lora"] else base_files(p["model_cfg"]["weights"])
+    ncpu = int(os.environ.get("SLURM_CPUS_PER_TASK") or len(os.sched_getaffinity(0)))
 
     def build(out: Path) -> dict:
-        images = build_images(services)
+        if len(nodes) > 1:
+            return build_on_nodes(
+                prompts, config, p, rows, devices, nodes, ncpu, model_dir, base, out
+            )
+        images = build_images(p["services"])
         serving.raise_on_sigterm()
-        ncpu = int(
-            os.environ.get("SLURM_CPUS_PER_TASK") or len(os.sched_getaffinity(0))
-        )
         paths.RUN_ROOT.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(
             dir=paths.RUN_ROOT, prefix="labrag-tune-"
         ) as work:
             work = Path(work)
-            write_inputs(work, rows, model_cfg["vision"]["short_edge"], ncpu, method)
-            trainer = {
-                "model": f"/models/{model_dir.relative_to(paths.MODELS_ROOT)}",
-                "lora": recipe["lora"],
-                "freeze": recipe.get("freeze"),
-            }
-            if method == "sft":
-                trainer["sft"] = recipe["sft"]
-                trainer["chat_template_kwargs"] = sampling["chat_template_kwargs"]
-                run_args = ["--no-deps"]  # no reward service
-            else:
-                grpo = {
-                    **recipe["grpo"],
-                    **params,
-                    "chat_template_kwargs": sampling["chat_template_kwargs"],
-                }
-                # vLLM's own sampling parameters go in generation_kwargs
-                grpo["generation_kwargs"] = {
-                    "presence_penalty": grpo.pop("presence_penalty")
-                }
-                trainer["grpo"] = grpo
-                trainer["reward_url"] = f"http://grpo-reward:{REWARD_PORT}"
-                trainer["reward_weights"] = recipe["reward_weights"]
-                run_args = []
-            (work / "config.json").write_text(json.dumps(trainer, indent=2))
-            try:
-                compose(
-                    "run", "--rm", "--no-TTY", "--pull", "never",
-                    "--user", f"{os.getuid()}:{os.getgid()}",
-                    "--volume", f"{work}:/work",
-                    "--env", f"OMP_NUM_THREADS={max(1, ncpu // (2 * len(devices)))}",
-                    *run_args, TRAINER, f"/opt/labrag/{method}.py", "/work",
-                    tag=images["tag"],
-                )  # fmt: skip
-            finally:
-                if method == "grpo":
-                    compose("logs", "grpo-reward", tag=images["tag"], check=False)
-                compose("down", "--timeout", "30", tag=images["tag"], check=False)
-            base = None if recipe["lora"] else base_files(model_cfg["weights"])
+            prepare(p, rows, model_dir, work, ncpu)
+            train(p, work, images["tag"], devices, ncpu)
             return publish_outputs(
                 work / "out", out, images, len(rows), devices, model_dir, base
             )
 
-    return artifacts.publish(rel, config_record, inputs, build, overwrite)
+    return artifacts.publish(p["rel"], p["record"], inputs, build, overwrite)
+
+
+def prepare(plan: dict, rows: list[dict], model_dir: Path, work: Path, ncpu: int):
+    """The trainer's /work: its inputs and config.json."""
+    recipe, method, sampling = plan["recipe"], plan["method"], plan["sampling"]
+    write_inputs(work, rows, plan["model_cfg"]["vision"]["short_edge"], ncpu, method)
+    trainer = {
+        "model": f"/models/{model_dir.relative_to(paths.MODELS_ROOT)}",
+        "lora": recipe["lora"],
+        "freeze": recipe.get("freeze"),
+    }
+    if method == "sft":
+        trainer["sft"] = recipe["sft"]
+        trainer["chat_template_kwargs"] = sampling["chat_template_kwargs"]
+    else:
+        params = {k: v for k, v in sampling["params"].items() if k != "max_tokens"}
+        grpo = {
+            **recipe["grpo"],
+            **params,
+            "chat_template_kwargs": sampling["chat_template_kwargs"],
+        }
+        # vLLM's own sampling parameters go in generation_kwargs
+        grpo["generation_kwargs"] = {"presence_penalty": grpo.pop("presence_penalty")}
+        trainer["grpo"] = grpo
+        trainer["reward_url"] = f"http://grpo-reward:{REWARD_PORT}"
+        trainer["reward_weights"] = recipe["reward_weights"]
+    (work / "config.json").write_text(json.dumps(trainer, indent=2))
+
+
+def train(
+    plan: dict,
+    work: Path,
+    tag: str,
+    devices: list[str],
+    ncpu: int,
+    nccl: dict | None = None,
+) -> None:
+    """The trainer container on this node's GPUs, until it exits. ``nccl``: one node of
+    a multi-node job (TRAINER_NODES, with these NCCL settings)."""
+    sft = plan["method"] == "sft"
+    service = TRAINER_NODES if nccl else TRAINER
+    env = [f"OMP_NUM_THREADS={max(1, ncpu // (2 * len(devices)))}"]
+    env += [f"{k}={v}" for k, v in (nccl or {}).items()]
+    try:
+        compose(
+            "run", "--rm", "--no-TTY", "--pull", "never",
+            "--user", f"{os.getuid()}:{os.getgid()}",
+            "--volume", f"{work}:/work",
+            *(x for e in env for x in ("--env", e)),
+            *(["--no-deps"] if sft else []),  # SFT: no reward service
+            service, f"/opt/labrag/{plan['method']}.py", "/work",
+            tag=tag,
+        )  # fmt: skip
+    finally:
+        if not sft:
+            compose("logs", "grpo-reward", tag=tag, check=False)
+        compose("down", "--timeout", "30", tag=tag, check=False)
+
+
+def job_nodes() -> list[str]:
+    """The job's hosts, its batch host (node 0) first; this host outside Slurm."""
+    if int(os.environ.get("SLURM_JOB_NUM_NODES", "1")) == 1:
+        return [socket.gethostname()]
+    out = subprocess.run(
+        ["scontrol", "show", "hostnames", os.environ["SLURM_JOB_NODELIST"]],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    nodes = out.stdout.split()
+    if nodes[0] != socket.gethostname():
+        raise SystemExit(f"tune: the batch host isn't the job's first node {nodes[0]}")
+    return nodes
+
+
+def rail_nic(devices: list[str]) -> str:
+    """The NIC of the rail ``devices`` sit on; SystemExit unless they're one pair."""
+    for nic, pair in RAIL_NICS.items():
+        if set(devices) <= pair:
+            return nic
+    raise SystemExit(
+        f"tune: GPUs {devices} aren't on one rail; a multi-node job takes "
+        "--gres=gpu:h200_rail<0|1>:2 on each node"
+    )
+
+
+def build_on_nodes(
+    prompts: list[str],
+    config: str,
+    plan: dict,
+    rows: list[dict],
+    devices: list[str],
+    nodes: list[str],
+    ncpu: int,
+    model_dir: Path,
+    base: list[str] | None,
+    out: Path,
+) -> dict:
+    """SFT on every node of the job, one DDP run: node_step's prep, train and clean
+    on each node (srun), the checkpoints published from node 0's (rank 0's) /work."""
+    job = os.environ["SLURM_JOB_ID"]
+    work = paths.RUN_ROOT / f"labrag-tune-{job}"
+    spec = {
+        "prompts": prompts,
+        "config": config,
+        "work": str(work),
+        "ncpu": ncpu,
+        "inputs_sha256": hashlib.sha256(train_jsonl(rows, plan["method"])).hexdigest(),
+        "nodes": len(nodes),
+        "main": nodes[0],
+        # a port per job: two jobs may share node 0 (host network)
+        "port": 29500 + int(job) % 10000,
+    }
+    rail_nic(devices)  # fail before srun
+    serving.raise_on_sigterm()
+    try:
+        on_nodes("prep", spec)
+        on_nodes("train", spec, gpus=len(devices))
+        images = json.loads((work / "images.json").read_text())
+        return {
+            **publish_outputs(
+                work / "out", out, images, len(rows), devices, model_dir, base
+            ),
+            "nodes": nodes,
+        }
+    finally:
+        on_nodes("clean", spec, check=False)
+
+
+def on_nodes(step: str, spec: dict, gpus: int | None = None, check: bool = True):
+    """node_step ``step`` once on each of the job's nodes."""
+    cmd = [
+        "srun", f"--nodes={spec['nodes']}", "--ntasks-per-node=1",
+        f"--cpus-per-task={spec['ncpu']}", "--overlap", "--kill-on-bad-exit=1",
+        *([f"--gres=gpu:{gpus}"] if gpus else []),
+        sys.executable, "-m", "labrag.stages.tune", step, json.dumps(spec),
+    ]  # fmt: skip
+    print("+", " ".join(cmd[:-1]), flush=True)
+    result = subprocess.run(cmd)
+    if check and result.returncode:
+        raise SystemExit(
+            f"tune: {step} failed on a node (srun exit {result.returncode})"
+        )
+
+
+def node_step(step: str, spec: dict) -> None:
+    """One node's part of build_on_nodes. prep: the trainer's image and /work (rows
+    recomputed here, checked against node 0's by hash); train: this node's trainer,
+    rank SLURM_NODEID, on its rail's NIC; clean: /work removed."""
+    work = Path(spec["work"])
+    serving.raise_on_sigterm()
+    if step == "clean":
+        shutil.rmtree(work, ignore_errors=True)
+        return
+    p = plan(spec["prompts"], spec["config"])
+    rank = int(os.environ["SLURM_NODEID"])
+    if step == "prep":
+        try:
+            _, rows, model_dir = gather(p)
+            images = build_images(p["services"])
+            work.mkdir(parents=True)
+            prepare(p, rows, model_dir, work, spec["ncpu"])
+            if artifacts.sha256_file(work / "train.jsonl") != spec["inputs_sha256"]:
+                raise SystemExit(f"tune: {socket.gethostname()}'s rows aren't node 0's")
+            (work / "images.json").write_text(json.dumps(images))
+        except BaseException:
+            shutil.rmtree(work, ignore_errors=True)
+            raise
+        return
+    if (rank == 0) != (socket.gethostname() == spec["main"]):
+        raise SystemExit(f"tune: rank {rank} on {socket.gethostname()}")
+    devices = serving.gpu_devices()
+    nodes = {
+        "count": spec["nodes"],
+        "rank": rank,
+        # resolved here: the container may not resolve host names
+        "main": socket.gethostbyname(spec["main"]),
+        "port": spec["port"],
+    }
+    (work / "nodes.json").write_text(json.dumps(nodes))
+    nccl = {
+        "NCCL_IB_HCA": f"={rail_nic(devices)}",  # exact name: this rail's NIC only
+        # bootstrap off loopback and Docker's bridges (unreachable from other nodes)
+        "NCCL_SOCKET_IFNAME": "^lo,docker,br-,veth",
+        "NCCL_DEBUG": "INFO",  # transport per connection, in the log
+    }
+    images = json.loads((work / "images.json").read_text())
+    try:
+        train(p, work, images["tag"], devices, spec["ncpu"], nccl)
+    finally:
+        if rank:  # node 0's checkpoints are published from it
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def add_targets(rows: list[dict], dataset: str, section: str) -> None:
@@ -210,18 +406,24 @@ def write_inputs(
 
     with concurrent.futures.ThreadPoolExecutor(ncpu) as pool:
         list(pool.map(one, range(len(rows))))
-    with open(work / "train.jsonl", "w") as f:
-        for i, r in enumerate(rows):
-            record = {
-                "study_id": r["study_id"],
-                "prompt": r["messages"],
-                "image": f"images/{i}.png",
-            }
-            if method == "sft":
-                record["completion"] = r["target"]
-            else:
-                record["reference"] = r["reference"]
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    (work / "train.jsonl").write_bytes(train_jsonl(rows, method))
+
+
+def train_jsonl(rows: list[dict], method: str) -> bytes:
+    """train.jsonl's bytes: one record per row, its image by index."""
+    lines = []
+    for i, r in enumerate(rows):
+        record = {
+            "study_id": r["study_id"],
+            "prompt": r["messages"],
+            "image": f"images/{i}.png",
+        }
+        if method == "sft":
+            record["completion"] = r["target"]
+        else:
+            record["reference"] = r["reference"]
+        lines.append(json.dumps(record, ensure_ascii=False) + "\n")
+    return "".join(lines).encode()
 
 
 def base_files(weights_name: str) -> list[str]:
@@ -350,3 +552,7 @@ def _git(*args: str) -> str:
         text=True,
         check=True,
     ).stdout.strip()
+
+
+if __name__ == "__main__":  # build_on_nodes' srun: <step> <spec json>
+    node_step(sys.argv[1], json.loads(sys.argv[2]))

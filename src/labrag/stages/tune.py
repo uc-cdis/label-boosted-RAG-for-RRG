@@ -37,6 +37,7 @@ import gzip
 import hashlib
 import inspect
 import json
+import multiprocessing
 import os
 import random
 import shutil
@@ -44,7 +45,6 @@ import socket
 import subprocess
 import sys
 import tempfile
-import threading
 from pathlib import Path
 
 import PIL
@@ -406,14 +406,20 @@ def write_inputs(
     work: Path, rows: list[dict], short_edge: int, ncpu: int, method: str
 ) -> None:
     """train.jsonl and images/<i>.png (generate's bytes) under ``work``, each a hard
-    link to this node's cached copy."""
+    link to this node's cached copy (the missing ones prepared first)."""
+    cached = [cached_png(r["image"], short_edge) for r in rows]
+    missing = sorted({(r["image"], c) for r, c in zip(rows, cached) if not c.is_file()})
+    if missing:
+        print(f"tune: preparing {len(missing):,} images into the cache", flush=True)
+        # processes, as threads share the GIL; forked: workers inherit what's loaded
+        fork = multiprocessing.get_context("fork")
+        with concurrent.futures.ProcessPoolExecutor(ncpu, mp_context=fork) as pool:
+            images, dests = zip(*missing)
+            edges = [short_edge] * len(missing)
+            list(pool.map(write_png, images, dests, edges, chunksize=64))
     (work / "images").mkdir()
-
-    def one(i: int) -> None:
-        os.link(cached_png(rows[i]["image"], short_edge), work / "images" / f"{i}.png")
-
-    with concurrent.futures.ThreadPoolExecutor(ncpu) as pool:
-        list(pool.map(one, range(len(rows))))
+    for i, c in enumerate(cached):
+        os.link(c, work / "images" / f"{i}.png")
     (work / "train.jsonl").write_bytes(train_jsonl(rows, method))
 
 
@@ -426,17 +432,19 @@ def png_code_key() -> str:
 
 
 def cached_png(image: str, short_edge: int) -> Path:
-    """generate.image_png's bytes for ``image`` (relative to CXR_ROOT) in this node's
-    cache under the run root, written on a miss (renamed into place: concurrent jobs
-    may fill the same entry). The released images never change, so the path is the
-    key."""
-    path = IMAGE_CACHE / png_code_key() / str(short_edge) / f"{image}.png"
-    if not path.is_file():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
-        tmp.write_bytes(image_png(paths.CXR_ROOT / image, short_edge))
-        os.replace(tmp, path)
-    return path
+    """Where this node's cache under the run root keeps generate.image_png's bytes for
+    ``image`` (relative to CXR_ROOT). The released images never change, so the path
+    is the key."""
+    return IMAGE_CACHE / png_code_key() / str(short_edge) / f"{image}.png"
+
+
+def write_png(image: str, dest: Path, short_edge: int) -> None:
+    """generate.image_png's bytes for ``image`` at ``dest``, renamed into place:
+    concurrent jobs may fill the same entry."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f".{dest.name}.{os.getpid()}")
+    tmp.write_bytes(image_png(paths.CXR_ROOT / image, short_edge))
+    os.replace(tmp, dest)
 
 
 def train_jsonl(rows: list[dict], method: str) -> bytes:

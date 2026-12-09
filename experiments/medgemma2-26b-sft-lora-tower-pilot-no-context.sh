@@ -5,7 +5,7 @@
 # also on the vision tower's encoder and the connector. Does adapting the image side
 # lift the tuned model over frozen without labrag's context (Steven 2026-12-09)? The LM
 # pilot's studies (the same seeded draw), lr, steps and layout: 4 GPUs, one DDP run
-# over kg35-nvl01 + kg35-nvl04 (rail 0's NVLink pair on each). Each checkpoint (each
+# over kg35-nvl01 + kg35-nvl02 (rail 0's NVLink pair on each). Each checkpoint (each
 # quarter: 4237 ... 16946) generated on the selection set (MIMIC + ReXGradient, 400
 # each) with no-context prompts, scored by RaTEScore and GREEN, card sampling (seed 1).
 # Step 0 = the frozen model's no-context prompts with card sampling,
@@ -26,7 +26,7 @@ STEPS="4237 8474 12711 16946"
 train="" prompts=""
 for dataset in chexpertplus mimic rexgradient; do train+=" train/$dataset/$JOINT/$NC"; done
 for dataset in mimic rexgradient; do prompts+=" selection/$dataset/$JOINT/$NC"; done
-t=$(s -N2 -w kg35-nvl01,kg35-nvl04 --ntasks-per-node=1 --gres=gpu:h200_rail0:2 --cpus-per-task=144 --mem=256G -- labrag tune --prompts$train --config $RECIPE)
+t=$(s -N2 -w kg35-nvl01,kg35-nvl02 --ntasks-per-node=1 --gres=gpu:h200_rail0:2 --cpus-per-task=144 --mem=256G -- labrag tune --prompts$train --config $RECIPE)
 ids="train $t"
 for step in $STEPS; do
   name=$MODEL.$RECIPE-step$step

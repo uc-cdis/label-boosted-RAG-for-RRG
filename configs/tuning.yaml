@@ -321,3 +321,24 @@ medgemma2-26b-sft-lora-nodes-smoke:
     <<: *medgemma2-26b-sft-sft
     warmup_steps: 0
     save_steps: 16
+
+# The pilot with the image side adapted too: the same LoRA also on the vision tower's
+# encoder (attention + MLP of its 27 layers) and the connector's projection into the
+# language model (embed_vision); the patch embedder stays frozen. Does adapting the
+# image features lift the tuned model over frozen, where language-model LoRA didn't?
+medgemma2-26b-sft-lora-tower-pilot: &medgemma2-26b-sft-tower
+  <<: *medgemma2-26b-sft
+  lora:
+    <<: *lora
+    target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)|model\.vision_tower\.encoder\..*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)\.linear|model\.embed_vision\.embedding_projection'
+
+# Its smoke, as medgemma2-26b-sft-lora-smoke: does the tower's backward fit, how long
+# is a step, does vLLM serve the tower's LoRA.
+medgemma2-26b-sft-lora-tower-smoke:
+  <<: *medgemma2-26b-sft-tower
+  studies: {n: 32, seed: 0}
+  sft:
+    <<: *medgemma2-26b-sft-sft
+    gradient_accumulation_steps: 2
+    warmup_steps: 0
+    save_steps: 4

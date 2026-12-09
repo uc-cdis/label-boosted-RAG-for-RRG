@@ -22,7 +22,8 @@ The trainer and the reward service are tuning/compose.yaml's services, built fro
 checkout and tagged with the commit: TRL's GRPOTrainer on every GPU of the job (DDP,
 vLLM colocated), CXRMate-2's rewards next to it; SFT runs TRL's SFTTrainer from the
 trainer's image alone. Work happens on node-local disk; the artifact is published once
-at the end. No resume across jobs.
+at the end. No resume across jobs. The prepared images persist in a node-local cache
+(<run root>/image-cache), hard-linked into each job's work dir.
 
 SFT also runs on several nodes (sbatch -N<n> --ntasks-per-node=1 with one rail's pair
 on each, --gres=gpu:h200_rail<0|1>:2): one DDP run over all their GPUs, NCCL on that
@@ -31,8 +32,10 @@ rail's NIC; each node prepares its own /work (build_on_nodes).
 
 import concurrent.futures
 import fcntl
+import functools
 import gzip
 import hashlib
+import inspect
 import json
 import os
 import random
@@ -41,14 +44,17 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
+import PIL
 import torch
 import yaml
 from safetensors.torch import load_file, save_file
 
 from labrag import artifacts, paths, serving, weights
 from labrag.data import DATASETS, JOINT, add_joint
+from labrag.encoders import images as images_module
 from labrag.prompts import clean_report, joint_example
 from labrag.stages.generate import image_png
 
@@ -58,6 +64,8 @@ TRAINER_NODES = "trainer-nodes"  # the same image, one node of a multi-node run
 # Cluster topology (temp/cluster-notes.md §3): each rail's NIC and its NVLink pair.
 RAIL_NICS = {"rocep80s0": {"0", "1"}, "rocep203s0": {"2", "3"}}
 SERVICES = {"grpo": (TRAINER, "grpo-reward"), "sft": (TRAINER,)}
+# node-local, kept across jobs: preparing the train images is most of a run's prep
+IMAGE_CACHE = paths.RUN_ROOT / "image-cache"
 REWARD_PORT = 8000  # compose.yaml's grpo-reward command
 # what the reward service loads: upstream's models by hub id (server.py) + the ARN
 # tokenizer
@@ -397,16 +405,38 @@ def add_targets(rows: list[dict], dataset: str, section: str) -> None:
 def write_inputs(
     work: Path, rows: list[dict], short_edge: int, ncpu: int, method: str
 ) -> None:
-    """train.jsonl and images/<i>.png (generate's bytes) under ``work``."""
+    """train.jsonl and images/<i>.png (generate's bytes) under ``work``, each a hard
+    link to this node's cached copy."""
     (work / "images").mkdir()
 
     def one(i: int) -> None:
-        png = image_png(paths.CXR_ROOT / rows[i]["image"], short_edge)
-        (work / "images" / f"{i}.png").write_bytes(png)
+        os.link(cached_png(rows[i]["image"], short_edge), work / "images" / f"{i}.png")
 
     with concurrent.futures.ThreadPoolExecutor(ncpu) as pool:
         list(pool.map(one, range(len(rows))))
     (work / "train.jsonl").write_bytes(train_jsonl(rows, method))
+
+
+@functools.cache
+def png_code_key() -> str:
+    """A hash of the code that makes generate.image_png's bytes, so a change to it
+    starts a new cache instead of reusing stale images."""
+    code = inspect.getsource(images_module) + inspect.getsource(image_png)
+    return hashlib.sha256(f"{code}\0{PIL.__version__}".encode()).hexdigest()[:16]
+
+
+def cached_png(image: str, short_edge: int) -> Path:
+    """generate.image_png's bytes for ``image`` (relative to CXR_ROOT) in this node's
+    cache under the run root, written on a miss (renamed into place: concurrent jobs
+    may fill the same entry). The released images never change, so the path is the
+    key."""
+    path = IMAGE_CACHE / png_code_key() / str(short_edge) / f"{image}.png"
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
+        tmp.write_bytes(image_png(paths.CXR_ROOT / image, short_edge))
+        os.replace(tmp, path)
+    return path
 
 
 def train_jsonl(rows: list[dict], method: str) -> bytes:

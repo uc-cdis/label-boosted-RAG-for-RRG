@@ -160,3 +160,32 @@ def test_launch_spans_the_nodes_of_nodes_json(tmp_path, monkeypatch):
         "--num_processes 4 --num_machines 2 --machine_rank 1 "
         "--main_process_ip 10.0.0.1 --main_process_port 31000 "
     ) in multi
+
+
+def test_train_images_are_hard_links_to_the_nodes_cache(tmp_path, monkeypatch):
+    from PIL import Image
+
+    from labrag import paths
+    from labrag.stages.generate import image_png
+
+    cxr = tmp_path / "cxr"
+    (cxr / "d").mkdir(parents=True)
+    Image.new("L", (40, 20), 7).save(cxr / "d" / "a.png")
+    Image.linear_gradient("L").save(cxr / "d" / "b.png")
+    monkeypatch.setattr(paths, "CXR_ROOT", cxr)
+    monkeypatch.setattr(tune, "IMAGE_CACHE", tmp_path / "cache")
+    rows = [
+        {"study_id": s, "messages": [], "image": f"d/{s}.png", "target": "t"}
+        for s in ("a", "b", "a")
+    ]
+    for run in ("w1", "w2"):
+        (tmp_path / run).mkdir()
+        tune.write_inputs(tmp_path / run, rows, 16, 2, "sft")
+        if run == "w1":  # the second run reads the cache only
+            monkeypatch.setattr(tune, "image_png", None)
+    for i, r in enumerate(rows):
+        cached = tune.cached_png(r["image"], 16)
+        assert cached.read_bytes() == image_png(cxr / r["image"], 16)
+        for run in ("w1", "w2"):
+            assert (tmp_path / run / "images" / f"{i}.png").samefile(cached)
+    assert len(list((tmp_path / "cache").rglob("*.png"))) == 2

@@ -2,10 +2,10 @@
 # MedGemma 2 26B-A4B tower LoRA SFT smoke (configs/tuning.yaml
 # medgemma2-26b-sft-lora-tower-smoke: medgemma2-26b-sft-lora-smoke with the LoRA also on
 # the vision tower's encoder and the connector) on 2 GPUs (one NVLink pair): 32 labrag
-# train studies, 8 steps, a checkpoint every 4; then vLLM serves the last adapter (with
-# --enable-tower-connector-lora) on the MIMIC selection prompts (not scored). Does the
-# tower's backward fit, how long is a step, does vLLM load the tower's LoRA. Prompts
-# exist. Any node (weights on all four).
+# train studies, 8 steps, a checkpoint every 4; then vLLM serves the last adapter (merged
+# into the weights, generate's path for tower adapters) on the MIMIC selection prompts
+# (not scored). Does the tower's backward fit, how long is a step, does the merge serve.
+# Prompts exist. Any node (weights on all four).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

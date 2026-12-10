@@ -268,3 +268,28 @@ def test_timeouts_are_not_resent(monkeypatch):
     with pytest.raises(generate.APITimeoutError):
         _run_with(monkeypatch, handler)
     assert len(calls) == 1
+
+
+def test_merged_model_lives_in_the_run_root_and_is_removed(tmp_path, monkeypatch):
+    from labrag import paths
+
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "model.safetensors").write_bytes(b"x" * 100)
+    monkeypatch.setattr(paths, "RUN_ROOT", tmp_path / "run")
+
+    def fake_merge(model_dir, adapter, dest):
+        dest.mkdir()
+        return dest
+
+    monkeypatch.setattr(generate.lora_merge, "merge", fake_merge)
+    with generate.merged_model(model, tmp_path / "adapter") as served:
+        assert served.parent.parent == tmp_path / "run" and served.is_dir()
+    assert not served.exists()
+    usage = generate.shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(
+        generate.shutil, "disk_usage", lambda _: usage._replace(free=105)
+    )
+    with pytest.raises(SystemExit, match="merge needs"):
+        with generate.merged_model(model, tmp_path / "adapter"):
+            pass

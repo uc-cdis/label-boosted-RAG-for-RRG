@@ -19,7 +19,6 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import yaml
-from safetensors import safe_open
 
 from labrag import paths
 
@@ -168,11 +167,6 @@ def vllm_server(
             "--enable-lora", "--max-lora-rank", str(rank),
             "--lora-modules", f"{name_}={adapter}",
         ]  # fmt: skip
-        # vision tower / connector LoRA needs vLLM's flag; only then, as the flag also
-        # changes the image encoder's path (every image padded to the most patches)
-        with safe_open(adapter / "adapter_model.safetensors", "numpy") as f:
-            if any(".language_model." not in k for k in f.keys()):
-                lora_args.append("--enable-tower-connector-lora")
     cmd = [
         "docker", "run", "--rm", "--detach", "--name", name,
         "--gpus", f'"device={",".join(devices)}"',

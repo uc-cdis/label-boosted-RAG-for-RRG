@@ -13,8 +13,10 @@ resume: a failed job publishes nothing. Configs: models, sampling, containers, w
 
 ``--adapter``: a tune checkpoint (``adapters/<...>/<model>.<recipe>/checkpoints/<step>``):
 a LoRA adapter for --model, served with the model, or full weights, served in its
-place; its generations go to ``<model>.<recipe>-step<step>.<sampling>`` instead of
-``<model>.<sampling>``.
+place. An adapter of the vision tower or connector is merged into a node-local copy of
+the model's weights and served as full weights (lora_merge: vLLM's tower LoRA fails at
+startup); the config records ``served: merged``. Its generations go to
+``<model>.<recipe>-step<step>.<sampling>`` instead of ``<model>.<sampling>``.
 
 Prompts with an image (a record's ``image``, relative to the CXR root) need a model
 entry with ``vision``. Generate prepares the image (8-bit as for the encoder, shorter
@@ -27,7 +29,11 @@ import base64
 import gzip
 import io
 import json
+import shutil
+import tempfile
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -35,7 +41,7 @@ from openai import APIConnectionError, APITimeoutError, AsyncOpenAI
 from tokenizers import Tokenizer
 from tqdm import tqdm
 
-from labrag import artifacts, paths, serving, weights
+from labrag import artifacts, lora_merge, paths, serving, weights
 from labrag.encoders.images import load_8bit, resize_short_edge
 from labrag.prompts import IMAGE_PART
 
@@ -68,11 +74,16 @@ def run(
     model_cfg = serving.load_config("models")[model]
     sampling_cfg = serving.load_config("sampling")[sampling]
     container = serving.load_config("containers")[model_cfg["container"]]
-    tuned = model
+    tuned, merged = model, False
     if adapter:
         adapter = adapter.strip("/")
         tune_dir, step, recipe = parse_adapter(adapter, model)
         tuned = f"{model}.{recipe}-step{step}"
+        checkpoint = tune_dir / "checkpoints" / str(step)
+        if not checkpoint.is_dir():
+            raise SystemExit(f"MISSING: {checkpoint}")
+        lora_dir = (checkpoint / "adapter_config.json").is_file()
+        merged = lora_dir and lora_merge.adapts_image_side(checkpoint)
 
     todo, built = [], []  # todo: (prompt relpath, output relpath, config)
     for rel in prompts:
@@ -87,6 +98,8 @@ def run(
         }
         if adapter:
             config["adapter"] = {"path": adapter, "recipe": recipe, "step": step}
+            if merged:
+                config["adapter"]["served"] = "merged"
         prompt_manifest = artifacts.read_manifest(paths.SHARED_ROOT / "prompts" / rel)
         if prompt_manifest and "image" in prompt_manifest["config"]:
             if "vision" not in model_cfg:
@@ -105,12 +118,10 @@ def run(
     image = serving.image_record(model_cfg["container"])
     lora, adapter_record, served_dir = None, None, model_dir
     if adapter:
-        checkpoint = tune_dir / "checkpoints" / str(step)
-        if not checkpoint.is_dir():
-            raise SystemExit(f"MISSING: {checkpoint}")
-        if (checkpoint / "adapter_config.json").is_file():
+        if lora_dir:
             files = [f"checkpoints/{step}/{n}" for n in ADAPTER_FILES]
-            lora = (tuned, checkpoint)
+            if not merged:
+                lora = (tuned, checkpoint)
         else:  # full weights (tune's lora: null): all the checkpoint's files
             files = [f"checkpoints/{step}/{f.name}" for f in checkpoint.iterdir()]
             served_dir = checkpoint
@@ -136,13 +147,19 @@ def run(
 
     tokenizer = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
     short_edge = model_cfg.get("vision", {}).get("short_edge")
-    with serving.vllm_server(
-        model if served_dir == model_dir else tuned,
-        served_dir,
-        image,
-        model_cfg["serve_args"],
-        lora,
-    ) as server:
+    serving.raise_on_sigterm()  # so scancel during the merge still removes its copy
+    with (
+        (
+            merged_model(model_dir, checkpoint) if merged else nullcontext(served_dir)
+        ) as served_dir,
+        serving.vllm_server(
+            model if served_dir == model_dir else tuned,
+            served_dir,
+            image,
+            model_cfg["serve_args"],
+            lora,
+        ) as server,
+    ):
         started = artifacts.now()
         t0 = time.monotonic()
         results = asyncio.run(
@@ -206,6 +223,24 @@ def run(
             artifacts.publish(out, config, inputs, build, overwrite, started=started)
         )
     return built
+
+
+@contextmanager
+def merged_model(model_dir: Path, adapter: Path) -> Iterator[Path]:
+    """The adapter merged into a copy of the model's weights on node-local disk (the
+    run root), removed on exit; killed jobs' copies go with clean-node.sh."""
+    need = sum(f.stat().st_size for f in model_dir.glob("*.safetensors"))
+    paths.RUN_ROOT.mkdir(parents=True, exist_ok=True)
+    free = shutil.disk_usage(paths.RUN_ROOT).free
+    if free < 1.1 * need:
+        raise SystemExit(
+            f"merge needs {need / 1e9:.0f} GB, {paths.RUN_ROOT} has {free / 1e9:.0f} GB"
+        )
+    with tempfile.TemporaryDirectory(dir=paths.RUN_ROOT, prefix="labrag-merge-") as d:
+        t0 = time.monotonic()
+        dest = lora_merge.merge(model_dir, adapter, Path(d) / "model")
+        print(f"merged {adapter} in {time.monotonic() - t0:.0f} s", flush=True)
+        yield dest
 
 
 def parse_adapter(adapter: str, model: str) -> tuple[Path, int, str]:

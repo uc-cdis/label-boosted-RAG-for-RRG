@@ -15,8 +15,8 @@ copied from labrag): headers removed, EMPTY if none. A completion cut by the len
 scores as EMPTY (a runaway must cost reward, not just be masked). With thinking off the
 whole completion is the report (the template puts the empty thinking block in the
 prompt).
-Rank 0 prints each weight sync's and rollout's time and the device memory in use after
-it (vLLM awake); each log entry gets the trainer's peak reserved memory.
+Rank 0 prints each weight sync's and rollout's time, the device memory in use after it
+and the trainer's peak reserved memory so far (vLLM's pool is outside torch's count).
 The four rewards come from the reward service, once per batch; the trainer z-scores
 each per group and sums them with the weights, unscaled (trl.patch), as upstream.
 """
@@ -39,11 +39,7 @@ import torch  # noqa: E402
 from datasets import Dataset, Image  # noqa: E402
 from peft import LoraConfig  # noqa: E402
 from reports import EMPTY_REPORT, format_joint  # noqa: E402
-from transformers import (  # noqa: E402
-    AutoModelForImageTextToText,
-    AutoProcessor,
-    TrainerCallback,
-)
+from transformers import AutoModelForImageTextToText, AutoProcessor  # noqa: E402
 from trl import GRPOConfig, GRPOTrainer  # noqa: E402
 
 config = json.loads((WORK / "config.json").read_text())
@@ -133,7 +129,8 @@ def used_gib() -> float:
 
 
 def timed(obj, name: str) -> None:
-    """Rank 0 prints the call's time and the device memory in use after it."""
+    """Rank 0 prints the call's time, the device memory in use after it and the
+    trainer's peak reserved memory."""
     f = getattr(obj, name)
 
     def g(*args, **kwargs):
@@ -141,16 +138,15 @@ def timed(obj, name: str) -> None:
         out = f(*args, **kwargs)
         if os.environ.get("RANK", "0") == "0":
             s = time.perf_counter() - t
-            print(f"grpo: {name} {s:.1f} s, device {used_gib():.1f} GiB", flush=True)
+            peak = torch.cuda.max_memory_reserved() / 2**30
+            print(
+                f"grpo: {name} {s:.1f} s, device {used_gib():.1f} GiB, "
+                f"trainer peak {peak:.1f} GiB",
+                flush=True,
+            )
         return out
 
     setattr(obj, name, g)
-
-
-class Memory(TrainerCallback):
-    def on_log(self, args, state, control, logs=None, **kwargs):
-        if logs is not None:
-            logs["memory/peak_reserved_gib"] = torch.cuda.max_memory_reserved() / 2**30
 
 
 trainer = GRPOTrainer(
@@ -160,7 +156,6 @@ trainer = GRPOTrainer(
     train_dataset=dataset,
     processing_class=processor,
     peft_config=LoraConfig(**config["lora"]),
-    callbacks=[Memory()],
 )
 for name in ("sync_weights", "generate"):  # generate's own syncs go through the wrapper
     timed(trainer.vllm_generation, name)

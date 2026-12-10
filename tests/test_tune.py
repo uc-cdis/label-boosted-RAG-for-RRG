@@ -119,6 +119,32 @@ def test_full_fine_tuning_is_sft_with_a_freeze_regex(monkeypatch):
         tune.run(["train/mimic/findings+impression/labrag.x/joint-simple"], "x")
 
 
+@pytest.mark.parametrize(
+    "recipe, kwargs",
+    [
+        ("grpo-no-thinking-pilot", {"presence_penalty": 0.0}),
+        ("medgemma2-26b-grpo-smoke", {}),  # its card sampler sets no vLLM-only params
+    ],
+)
+def test_grpo_rollouts_use_the_recipes_sampler(tmp_path, monkeypatch, recipe, kwargs):
+    monkeypatch.setattr(tune, "write_inputs", lambda *a: None)
+    r = tune.load_config()[recipe]
+    sampling = serving.load_config("sampling")[r["sampling"]]
+    plan = {
+        "recipe": r,
+        "method": "grpo",
+        "sampling": sampling,
+        "model_cfg": {"vision": {"short_edge": 1}},
+    }
+    tune.prepare(plan, [], tune.paths.MODELS_ROOT / "org" / "m", tmp_path, 1)
+    grpo = json.loads((tmp_path / "config.json").read_text())["grpo"]
+    assert grpo["generation_kwargs"] == kwargs
+    for k, v in sampling["params"].items():
+        if k not in ("max_tokens", *kwargs):
+            assert grpo[k] == v
+    assert grpo["chat_template_kwargs"] == sampling["chat_template_kwargs"]
+
+
 def test_a_multi_node_job_needs_one_rails_pair():
     assert tune.rail_nic(["0", "1"]) == "rocep80s0"
     assert tune.rail_nic(["3", "2"]) == "rocep203s0"

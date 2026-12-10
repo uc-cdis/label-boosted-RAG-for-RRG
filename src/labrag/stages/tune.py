@@ -213,8 +213,10 @@ def prepare(plan: dict, rows: list[dict], model_dir: Path, work: Path, ncpu: int
             **params,
             "chat_template_kwargs": sampling["chat_template_kwargs"],
         }
-        # vLLM's own sampling parameters go in generation_kwargs
-        grpo["generation_kwargs"] = {"presence_penalty": grpo.pop("presence_penalty")}
+        # the vLLM-only sampling parameters the sampler sets go in generation_kwargs
+        grpo["generation_kwargs"] = {
+            k: grpo.pop(k) for k in ("presence_penalty",) if k in grpo
+        }
         trainer["grpo"] = grpo
         trainer["reward_url"] = f"http://grpo-reward:{REWARD_PORT}"
         trainer["reward_weights"] = recipe["reward_weights"]

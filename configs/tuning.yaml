@@ -18,7 +18,8 @@
 # upstream's full fine-tuning 1e-6 x ~10 (LoRA's usual factor); rollouts (and the tuned
 # cells' test generations) with Qwen's thinking settings minus the presence penalty
 # (upstream: T 1, no top-p/top-k, greedy at test); 8,192 completion tokens (0.1-0.2% of frozen val thinking runs longer),
-# truncated rollouts masked (upstream masked invalid ones); vLLM colocated on every
+# truncated rollouts scored as EMPTY and masked (upstream masked invalid ones);
+# vLLM colocated on every
 # training GPU, asleep while it trains; 4 groups per GPU per generation round; the
 # vLLM-trainer mismatch corrected per token, each ratio truncated at 3 (TIS, Yao et al.
 # 2025; TRL's default sequence ratio, over ~3k-token completions, weighted them unevenly).
@@ -342,3 +343,38 @@ medgemma2-26b-sft-lora-tower-smoke:
     gradient_accumulation_steps: 2
     warmup_steps: 0
     save_steps: 4
+
+# GRPO on MedGemma 2 26B-A4B (labrag prompts), from the frozen model: its LoRA SFT
+# landed below frozen at every checkpoint. The thinking-off Qwen pilot's recipe
+# (CXRMate-2's reward and GRPO settings, lr 3e-5, 8,000 studies = 6,000 steps on one
+# node's 4 GPUs) with the 26B's language-model LoRA (attention + dense MLP; experts and
+# router frozen) and its card sampler (T 1, top-p .95, top-k 64). Completions capped at
+# 512 tokens (frozen card selection reports reach 188) and NOT masked when cut: a cut
+# completion scores as EMPTY (grpo.py), so runaways cost reward. vLLM's context = its
+# serving max-model-len (prompts reach ~2.9k tokens). A checkpoint every 500 steps.
+medgemma2-26b-grpo-pilot: &medgemma2-26b-grpo
+  <<: *grpo-thinking
+  model: medgemma-2-26b-a4b-vision
+  sampling: medgemma2-card
+  studies: {n: 8000, seed: 20261201}
+  lora:
+    <<: *lora
+    target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)'
+  grpo: &medgemma2-26b-grpo-grpo
+    <<: *grpo
+    learning_rate: 3.0e-5
+    max_completion_length: 512
+    mask_truncated_completions: false
+    vllm_max_model_length: 8192
+    save_steps: 500
+
+# The same, 32 studies = 2 rollout rounds = 24 steps on 4 GPUs, a checkpoint at the
+# end: does it fit, how long are a step, a weight sync and a rollout, and does the
+# vLLM-trainer ratio stay near 1 once the weights have moved (round 2)?
+medgemma2-26b-grpo-smoke:
+  <<: *medgemma2-26b-grpo
+  studies: {n: 32, seed: 20261201}
+  grpo:
+    <<: *medgemma2-26b-grpo-grpo
+    warmup_steps: 0
+    save_steps: 24

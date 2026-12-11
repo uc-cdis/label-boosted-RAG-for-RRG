@@ -368,6 +368,15 @@ medgemma2-26b-grpo-pilot: &medgemma2-26b-grpo
     vllm_max_model_length: 8192
     save_steps: 500
 
+# The pilot stopped at 2,000 steps: its first 2,000 (same draw, and TRL's sampler orders
+# it by seed and length, so the same batches whatever the prompts), where the labrag
+# pilot's gain was already in. For other prompt conditions against that pilot.
+medgemma2-26b-grpo-2k:
+  <<: *medgemma2-26b-grpo
+  grpo:
+    <<: *medgemma2-26b-grpo-grpo
+    max_steps: 2000
+
 # The same, 32 studies = 2 rollout rounds = 24 steps on 4 GPUs, a checkpoint at the
 # end: does it fit, how long are a step, a weight sync and a rollout, and does the
 # vLLM-trainer ratio stay near 1 once the weights have moved (round 2)?

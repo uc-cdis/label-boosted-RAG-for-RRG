@@ -9,7 +9,9 @@ LaB-RAG can be compared with CXRMate-2 trained the same way. Recipes: [configs/t
 - `trainer`: TRL with PEFT LoRA on the pinned vLLM image
   ([trainer/Dockerfile](trainer/Dockerfile)); tune names the script.
   [trainer/sft.py](trainer/sft.py): SFTTrainer, the loss on the study's own report after
-  its prompt. [trainer/grpo.py](trainer/grpo.py): GRPOTrainer, vLLM colocated for the
+  its prompt. [trainer/dpo.py](trainer/dpo.py): DPOTrainer on the pairs stage's
+  preference pairs (the generator's own reports; reference = the adapter off).
+  [trainer/grpo.py](trainer/grpo.py): GRPOTrainer, vLLM colocated for the
   rollouts; [trainer/trl.patch](trainer/trl.patch) adds `normalize_then_sum_unscaled`:
   CXRMate-2's advantage (each reward z-scored within its group, weighted, summed, not
   rescaled over the batch), and makes each forward pass drop the columns that are

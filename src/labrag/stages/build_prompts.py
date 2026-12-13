@@ -12,7 +12,9 @@ corpus train only; their thresholds were set on val, so max-F1 labels are in-sam
 one study each: choosing a tuned LLM's checkpoint), ``test`` (every test study,
 corpus train only, as val), ``train`` (every train-role study of CheXpert Plus,
 MIMIC-CXR and ReXGradient, corpus train: prompts for fine-tuning the LLM; the
-classifier trained on these studies, so predicted labels are in-sample).
+classifier trained on these studies, so predicted labels are in-sample),
+``train-sample`` (4,000 train patients per dataset, one study each, corpus train:
+DPO's candidate reports, which need several prompts per study).
 
 Conditions: ``retrieval-only`` (top K by image similarity) and ``labrag.<labeler>``
 (Jaccard on positive labels, ties by image similarity; the target's predicted labels in
@@ -21,10 +23,12 @@ the prompt; corpus studies carry reference labels, binarized like the classifier
 experiment's dataset, the --uncertain labeler) gives its predictions.<section>.csv,
 written to ``labrag.<name>.<sections>.<labeler>`` (name without the encoder).
 ``labrag-oracle.<labeler>`` is labrag with the target's reference labels instead of
-predicted ones: the ceiling for any classifier. Two diagnostics between the two (they
-read the reference, so they are never a method): ``labrag-drop-fp.<labeler>``, the
-predicted labels without their false positives, and ``labrag-add-fn.<labeler>``, with
-their misses added. ``labrag-shuffled.<labeler>``: labrag with another target's
+predicted ones: the ceiling for any classifier. Diagnostics between the two (they read
+the reference, so they are never a method): ``labrag-drop-fp.<labeler>``, the
+predicted labels without their false positives, ``labrag-add-fn.<labeler>``, with
+their misses added, and ``labrag-drop-tp.<labeler>``, without their true positives
+(DPO's reports that leave out a correct label: pairs). Each takes the options of the
+labrag prompts it mixes. ``labrag-shuffled.<labeler>``: labrag with another target's
 predicted labels (each target gets those of one other target, of another patient, a
 fixed derangement): the classifier's label distribution with nothing about this study.
 ``no-context``: no retrieval and no labels, so its prompt must show the image.
@@ -146,6 +150,8 @@ SELECTION = VAL | {"sample": {"patients": 400, "seed": 20261128}}
 TEST = {"targets": ("test",), "corpus": ("train",)}
 # LLM fine-tuning prompts: the train studies, retrieving from the other train patients
 TRAIN = {"targets": ("train",), "corpus": ("train",)}
+# DPO's candidates: each study generated under several prompts (pairs)
+TRAIN_SAMPLE = TRAIN | {"sample": {"patients": 4000, "seed": 20261213}}
 EXPERIMENTS = {
     "pilot": {
         "chexpertplus": {
@@ -158,11 +164,17 @@ EXPERIMENTS = {
     "val": {"mimic": VAL, "rexgradient": VAL},
     "test": {"mimic": TEST, "rexgradient": TEST},
     "train": {"chexpertplus": TRAIN, "mimic": TRAIN, "rexgradient": TRAIN},
+    "train-sample": {
+        "chexpertplus": TRAIN_SAMPLE,
+        "mimic": TRAIN_SAMPLE,
+        "rexgradient": TRAIN_SAMPLE,
+    },
 }
 # label diagnostics -> how the target's labels mix predicted and reference
 DIAGNOSTICS = {
     "labrag-drop-fp": "predicted and reference",
     "labrag-add-fn": "predicted or reference",
+    "labrag-drop-tp": "predicted and not reference",
 }
 SHUFFLED = "labrag-shuffled"
 SHUFFLE_SEED = 20261126
@@ -264,14 +276,15 @@ def run(
         raise SystemExit("build-prompts: --sides is for labrag-oracle")
     if severity and condition != "labrag-oracle":
         raise SystemExit("build-prompts: --severity is for labrag-oracle")
-    if devices and condition not in ("labrag-oracle", "labrag", SHUFFLED):
+    if devices and not (oracle or predicted):
         raise SystemExit(
-            "build-prompts: --devices is for labrag-oracle, labrag and labrag-shuffled"
+            "build-prompts: --devices is for labrag-oracle, labrag, labrag-shuffled "
+            "and the label diagnostics"
         )
-    if incidentals and condition not in ("labrag-oracle", "labrag", SHUFFLED):
+    if incidentals and not (oracle or predicted):
         raise SystemExit(
-            "build-prompts: --incidentals is for labrag-oracle, labrag and "
-            "labrag-shuffled"
+            "build-prompts: --incidentals is for labrag-oracle, labrag, "
+            "labrag-shuffled and the label diagnostics"
         )
     if sides and severity:
         raise SystemExit("build-prompts: --sides or --severity, not both")
@@ -315,13 +328,13 @@ def run(
         with_incidentals = base == WITH_INCIDENTALS
         with_types = with_incidentals or base == WITH_DEVICES
         if multiclass and (
-            condition not in ("labrag", SHUFFLED)
+            condition not in ("labrag", SHUFFLED, *DIAGNOSTICS)
             or confidence
             or corpus_labels != "reference"
         ):
             raise SystemExit(
-                "build-prompts: multiclass predictions are for labrag with reference "
-                "corpus labels"
+                "build-prompts: multiclass predictions are for labrag (or a label "
+                "diagnostic) with reference corpus labels"
             )
         if (
             corpus_labels == "reference"
@@ -346,16 +359,12 @@ def run(
             )
         if section not in clf_sections.split(JOIN):
             raise SystemExit(f"build-prompts: {classifier} has no {section} readout")
-    if devices and condition in ("labrag", SHUFFLED) and not (transfer and with_types):
+    if devices and predicted and not (transfer and with_types):
         raise SystemExit(
             f"build-prompts: labrag --devices needs --predictions of a {WITH_DEVICES} "
             f"or {WITH_INCIDENTALS} fine-tune"
         )
-    if (
-        incidentals
-        and condition in ("labrag", SHUFFLED)
-        and not (transfer and with_incidentals)
-    ):
+    if incidentals and predicted and not (transfer and with_incidentals):
         raise SystemExit(
             "build-prompts: labrag --incidentals needs --predictions of a "
             f"{WITH_INCIDENTALS} fine-tune"
@@ -373,6 +382,11 @@ def run(
         raise SystemExit(
             f"build-prompts: prompt {prompt!r} shows label categories: it needs "
             "multiclass --predictions (chexbert14.mc)"
+        )
+    if condition in DIAGNOSTICS and (categories or absent):
+        raise SystemExit(
+            f"build-prompts: {condition} mixes positive labels only; prompt {prompt!r} "
+            "shows label categories or absent labels"
         )
     if absent and not (multiclass or oracle):
         raise SystemExit(
@@ -945,4 +959,6 @@ def mix_labels(condition: str, predicted: np.ndarray, reference: np.ndarray):
         return predicted & reference
     if condition == "labrag-add-fn":
         return predicted | reference
+    if condition == "labrag-drop-tp":
+        return predicted & (1 - reference)
     raise ValueError(condition)

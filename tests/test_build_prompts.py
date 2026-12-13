@@ -22,6 +22,25 @@ def test_add_fn_adds_the_misses():
     ]
 
 
+def test_drop_tp_keeps_only_false_positives():
+    assert mix_labels("labrag-drop-tp", PRED, REF).tolist() == [
+        [0, 1, 0, 0],
+        [0, 0, 0, 1],
+    ]
+
+
+def test_diagnostics_take_labrags_options_but_not_categories():
+    with pytest.raises(SystemExit, match="mixes positive labels only"):
+        build_prompts.run(
+            "val",
+            "mimic",
+            "findings",
+            "labrag-drop-tp",
+            "section-pnu-image",
+            predictions=FT + ".mc",
+        )
+
+
 def test_shuffled_labels_come_from_another_patient():
     subjects = np.array([1, 1, 2, 3, 3, 3, 4, 5, 6, 7])
     donor = build_prompts.donors(subjects, 0)

@@ -387,3 +387,46 @@ medgemma2-26b-grpo-smoke:
     <<: *medgemma2-26b-grpo-grpo
     warmup_steps: 0
     save_steps: 24
+
+# DPO on MedGemma 2 26B-A4B (labrag prompts), from the frozen model: can preference
+# pairs of its own reports teach it to use the shown labels instead of copying them?
+# Pairs: the pairs stage (chosen writes every correct shown label and no wrong one;
+# rejected writes a wrong one, or leaves out a correct one; balanced). The GRPO pilot's
+# LoRA (the language model's attention + dense MLP; experts and router frozen) and the
+# card sampler's chat template; TRL's sigmoid loss with DPO's beta .1, reference = the
+# frozen model (the adapter off); lr 1e-5, constant after 30 warmup steps; one pair per
+# forward (its chosen and rejected reports together), 4 per GPU per step on one node's
+# 4 GPUs = 16 pairs per step; 600 steps (~2 epochs of the ~5k pairs expected), a
+# checkpoint every 150.
+medgemma2-26b-dpo-pilot:
+  model: medgemma-2-26b-a4b-vision
+  sampling: medgemma2-card
+  studies: null
+  lora:
+    <<: *lora
+    target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)'
+  dpo:
+    loss_type: [sigmoid]
+    beta: 0.1
+    max_length: null
+    learning_rate: 1.0e-5
+    lr_scheduler_type: constant_with_warmup
+    warmup_steps: 30
+    optim: adamw_torch
+    adam_beta1: 0.9
+    adam_beta2: 0.999
+    adam_epsilon: 1.0e-8
+    weight_decay: 0.01
+    max_steps: 600
+    per_device_train_batch_size: 1
+    gradient_accumulation_steps: 4
+    bf16: true
+    gradient_checkpointing: true
+    gradient_checkpointing_kwargs: {use_reentrant: false}
+    save_strategy: steps
+    save_steps: 150
+    save_only_model: true
+    logging_steps: 1
+    report_to: none
+    seed: 20261213
+    dataloader_num_workers: 2

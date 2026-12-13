@@ -21,6 +21,7 @@ from labrag.stages import (
     finetune,
     generate,
     labels,
+    pairs,
     predict,
     severity,
     sides,
@@ -373,14 +374,38 @@ def add_baseline_tune(sub) -> None:
     )
 
 
-def add_tune(sub) -> None:
-    p = stage(sub, tune)
+def add_pairs(sub) -> None:
+    p = stage(sub, pairs)
     p.add_argument(
         "--prompts",
         required=True,
         nargs="+",
-        help="train prompt artifacts, one per dataset, relative to prompts/",
+        help="labrag prompt artifacts, one per dataset, relative to prompts/",
     )
+    p.add_argument(
+        "--model",
+        required=True,
+        choices=sorted(serving.load_config("models")),
+    )
+    p.add_argument(
+        "--sampling",
+        dest="samplings",
+        required=True,
+        nargs="+",
+        choices=sorted(serving.load_config("sampling")),
+        help="the candidates' samplers (each a generation of every prompt)",
+    )
+
+
+def add_tune(sub) -> None:
+    p = stage(sub, tune)
+    p.add_argument(
+        "--prompts",
+        nargs="+",
+        help="train prompt artifacts, one per dataset, relative to prompts/ (SFT, "
+        "GRPO)",
+    )
+    p.add_argument("--pairs", help="a pairs artifact, relative to pairs/ (DPO)")
     p.add_argument("--config", required=True, choices=sorted(tune.load_config()))
 
 
@@ -446,6 +471,7 @@ COMMANDS = (
     add_template,
     add_baseline,
     add_baseline_tune,
+    add_pairs,
     add_tune,
     add_evaluate,
     add_compare,

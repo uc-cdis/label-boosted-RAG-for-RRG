@@ -20,11 +20,15 @@ def test_recipe_names_known_entries(name):
     recipe = tune.load_config()[name]
     assert "vision" in serving.load_config("models")[recipe["model"]]
     assert recipe["sampling"] in serving.load_config("sampling")
-    assert ("sft" in recipe) != ("grpo" in recipe)
+    assert sum(m in recipe for m in tune.METHODS) == 1
     assert (recipe["lora"] is None) == ("freeze" in recipe)
     if "sft" in recipe:
         assert recipe["sft"]["max_length"] is None
         assert recipe["sft"]["completion_only_loss"]
+        return
+    if "dpo" in recipe:
+        assert recipe["dpo"]["max_length"] is None
+        assert recipe["dpo"]["per_device_train_batch_size"] == 1
         return
     assert set(recipe["reward_weights"]) == {"ratescore", "cxrbert", "bertscore", "arn"}
     grpo = recipe["grpo"]
@@ -62,12 +66,48 @@ def test_sft_target_is_the_report_as_examples_show_it(monkeypatch):
 def test_prompts_must_be_one_train_artifact_per_dataset():
     a = "train/mimic/findings+impression/labrag.x/joint-simple"
     with pytest.raises(SystemExit, match="one prompt artifact per dataset"):
-        tune.run([a, a], "grpo-thinking-smoke")
-    with pytest.raises(SystemExit, match="prompts/train"):
+        tune.run("grpo-thinking-smoke", [a, a])
+    b = "train-sample/rexgradient/findings+impression/labrag.x/joint-simple"
+    with pytest.raises(SystemExit, match="one prompt artifact per dataset"):
+        tune.run("grpo-thinking-smoke", [a, b])  # two experiments
+    with pytest.raises(SystemExit, match="experiment of train targets"):
         tune.run(
-            ["val/mimic/findings+impression/labrag.x/joint-simple"],
             "grpo-thinking-smoke",
+            ["val/mimic/findings+impression/labrag.x/joint-simple"],
         )
+
+
+def test_dpo_takes_pairs_and_names_the_adapter_by_their_prompts(monkeypatch):
+    a = "train-sample/mimic/findings+impression/labrag.x/joint-simple"
+    with pytest.raises(SystemExit, match="DPO takes --pairs"):
+        tune.run("medgemma2-26b-dpo-pilot", [a])
+    with pytest.raises(SystemExit, match="DPO takes --pairs"):
+        tune.run("grpo-thinking-smoke", pairs="pairs/x")
+    manifest = {"config": {"prompts": [f"prompts/{a}"]}}
+    monkeypatch.setattr(tune.artifacts, "read_manifest", lambda d: manifest)
+    p = tune.plan(None, "medgemma2-26b-dpo-pilot", "pairs/train-sample/mimic/x")
+    assert p["method"] == "dpo" and p["services"] == (tune.TRAINER,)
+    assert p["rel"] == (
+        "adapters/train-sample/mimic/findings+impression/labrag.x/joint-simple/"
+        "medgemma-2-26b-a4b-vision.medgemma2-26b-dpo-pilot"
+    )
+    assert p["record"]["pairs"] == "pairs/train-sample/mimic/x"
+
+
+def test_dpo_rows_carry_both_reports():
+    rows = [
+        {
+            "study_id": "1",
+            "messages": [],
+            "image": "d/a.png",
+            "chosen": {"report": "Findings: a. Impression: b."},
+            "rejected": {"report": "Findings: c. Impression: d."},
+        }
+    ]
+    (record,) = map(json.loads, tune.train_jsonl(rows, "dpo").splitlines())
+    assert record["chosen"] == "Findings: a. Impression: b."
+    assert record["rejected"] == "Findings: c. Impression: d."
+    assert record["image"] == "images/0.png"
 
 
 def test_full_checkpoints_publish_bf16_weights_with_the_models_own_files(tmp_path):
@@ -116,7 +156,7 @@ def test_full_fine_tuning_is_sft_with_a_freeze_regex(monkeypatch):
     recipe = {**tune.load_config()["grpo-thinking-smoke"], "lora": None}
     monkeypatch.setattr(tune, "load_config", lambda: {"x": recipe})
     with pytest.raises(SystemExit, match="full fine-tuning"):
-        tune.run(["train/mimic/findings+impression/labrag.x/joint-simple"], "x")
+        tune.run("x", ["train/mimic/findings+impression/labrag.x/joint-simple"])
 
 
 @pytest.mark.parametrize(

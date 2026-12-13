@@ -1,29 +1,33 @@
-"""Stage ``tune``: a LoRA adapter for a generator, by SFT on the reports or GRPO with
-CXRMate-2's reward (the recipe's ``sft`` or ``grpo`` settings); or, for SFT with
-``lora: null``, its full weights (the parameters matching the recipe's ``freeze``
-regex kept frozen).
+"""Stage ``tune``: a LoRA adapter for a generator, by SFT on the reports, GRPO with
+CXRMate-2's reward or DPO on preference pairs (the recipe's ``sft``, ``grpo`` or ``dpo``
+settings); or, for SFT with ``lora: null``, its full weights (the parameters matching
+the recipe's ``freeze`` regex kept frozen).
 
-Writes ``adapters/train/<datasets>/<section>/<condition>/<prompt>/<model>.<config>/``
-(datasets joined by ``-``, the prompt artifacts' path otherwise, as generations' depth):
-checkpoints/<step>/ (every saved step, for choosing one on val:
-adapter_model.safetensors + adapter_config.json, or for full fine-tuning the model's
-own files with the trained weights as one bf16 model.safetensors), log_history.jsonl
-(TRL's per-step log: rewards, KL, clip ratios, lengths).
+Writes ``adapters/<experiment>/<datasets>/<section>/<condition>/<prompt>/``
+``<model>.<config>/`` (the train prompts' experiment; datasets joined by ``-``, the
+prompt artifacts' path otherwise, as generations' depth): checkpoints/<step>/ (every
+saved step, for choosing one on val: adapter_model.safetensors + adapter_config.json,
+or for full fine-tuning the model's own files with the trained weights as one bf16
+model.safetensors), log_history.jsonl (TRL's per-step log: rewards, KL, clip ratios,
+lengths).
 
-``--prompts``: one train prompt artifact per dataset (build-prompts --experiment
-train), the same section, condition and prompt version; their train targets are the
-studies (``configs/tuning.yaml``'s ``studies``: all, or n drawn with the seed), each
-with its prompt, its reference and its image prepared as generate sends it (the model
-entry's short_edge, PNG bytes of generate.image_png). SFT's target is the study's own
-report as the prompts' examples show reports (prompts.joint_example, clean_report),
-from the dataset's adapter.
+``--prompts`` (SFT, GRPO): one train prompt artifact per dataset (build-prompts, an
+experiment of train targets), the same section, condition and prompt version; their
+train targets are the studies (``configs/tuning.yaml``'s ``studies``: all, or n drawn
+with the seed), each with its prompt, its reference and its image prepared as generate
+sends it (the model entry's short_edge, PNG bytes of generate.image_png). SFT's target
+is the study's own report as the prompts' examples show reports
+(prompts.joint_example, clean_report), from the dataset's adapter. ``--pairs`` (DPO):
+a pairs artifact (the pairs stage, from such prompts), one row per pair: its prompt
+and image, the chosen and the rejected report (``studies`` draws pairs).
 
 The trainer and the reward service are tuning/compose.yaml's services, built from this
 checkout and tagged with the commit: TRL's GRPOTrainer on every GPU of the job (DDP,
-vLLM colocated), CXRMate-2's rewards next to it; SFT runs TRL's SFTTrainer from the
-trainer's image alone. Work happens on node-local disk; the artifact is published once
-at the end. No resume across jobs. The prepared images persist in a node-local cache
-(<run root>/image-cache), hard-linked into each job's work dir.
+vLLM colocated), CXRMate-2's rewards next to it; SFT and DPO run TRL's SFTTrainer and
+DPOTrainer from the trainer's image alone. Work happens on node-local disk; the
+artifact is published once at the end. No resume across jobs. The prepared images
+persist in a node-local cache (<run root>/image-cache), hard-linked into each job's
+work dir.
 
 SFT also runs on several nodes (sbatch -N<n> --ntasks-per-node=1 with one rail's pair
 on each, --gres=gpu:h200_rail<0|1>:2): one DDP run over all their GPUs, NCCL on that
@@ -56,6 +60,7 @@ from labrag import artifacts, paths, serving, weights
 from labrag.data import DATASETS, JOINT, add_joint
 from labrag.encoders import images as images_module
 from labrag.prompts import clean_report, joint_example
+from labrag.stages.build_prompts import EXPERIMENTS
 from labrag.stages.generate import image_png
 
 COMPOSE_FILE = paths.REPO_ROOT / "tuning" / "compose.yaml"
@@ -63,7 +68,8 @@ TRAINER = "trainer"  # runs /opt/labrag/<method>.py
 TRAINER_NODES = "trainer-nodes"  # the same image, one node of a multi-node run
 # Cluster topology (temp/cluster-notes.md §3): each rail's NIC and its NVLink pair.
 RAIL_NICS = {"rocep80s0": {"0", "1"}, "rocep203s0": {"2", "3"}}
-SERVICES = {"grpo": (TRAINER, "grpo-reward"), "sft": (TRAINER,)}
+SERVICES = {"grpo": (TRAINER, "grpo-reward"), "sft": (TRAINER,), "dpo": (TRAINER,)}
+METHODS = tuple(SERVICES)  # a recipe has the settings of exactly one
 # node-local, kept across jobs: preparing the train images is most of a run's prep
 IMAGE_CACHE = paths.RUN_ROOT / "image-cache"
 REWARD_PORT = 8000  # compose.yaml's grpo-reward command
@@ -82,19 +88,36 @@ def load_config() -> dict:
     return yaml.safe_load((paths.CONFIGS_DIR / "tuning.yaml").read_text())
 
 
-def plan(prompts: list[str], config: str) -> dict:
-    """The recipe, its checks and the artifact's path and config (no data read)."""
+def plan(prompts: list[str] | None, config: str, pairs: str | None = None) -> dict:
+    """The recipe, its checks and the artifact's path and config (no data read but
+    the pairs' manifest)."""
     recipe = load_config()[config]
-    method = "sft" if "sft" in recipe else "grpo"
+    (method,) = [m for m in METHODS if m in recipe]
     services = SERVICES[method]
     model_cfg = serving.load_config("models")[recipe["model"]]
     sampling = serving.load_config("sampling")[recipe["sampling"]]
+    if (method == "dpo") != (pairs is not None) or (pairs is None) == (prompts is None):
+        raise SystemExit("tune: DPO takes --pairs, SFT and GRPO --prompts")
+    if pairs is not None:
+        pairs = pairs.strip("/").removeprefix("pairs/")
+        manifest = artifacts.read_manifest(paths.SHARED_ROOT / "pairs" / pairs)
+        if manifest is None:
+            raise SystemExit(f"MISSING: pairs/{pairs}; build it first")
+        prompts = manifest["config"]["prompts"]
     rels = [p.strip("/").removeprefix("prompts/") for p in prompts]
     parts = [r.split("/") for r in rels]
-    if any(len(p) != 5 or p[0] != "train" for p in parts):
-        raise SystemExit("tune: --prompts are prompts/train/<dataset>/<section>/...")
+    if any(
+        len(p) != 5
+        or p[1] not in EXPERIMENTS.get(p[0], {})
+        or EXPERIMENTS[p[0]][p[1]]["targets"] != ("train",)
+        for p in parts
+    ):
+        raise SystemExit(
+            "tune: --prompts are prompts/<experiment>/<dataset>/<section>/... of an "
+            "experiment of train targets"
+        )
     datasets = [p[1] for p in parts]
-    if len({tuple(p[2:]) for p in parts}) != 1 or len(set(datasets)) != len(parts):
+    if len({(p[0], *p[2:]) for p in parts}) != 1 or len(set(datasets)) != len(parts):
         raise SystemExit("tune: one prompt artifact per dataset, the same otherwise")
     if "vision" not in model_cfg:
         raise SystemExit(
@@ -104,14 +127,15 @@ def plan(prompts: list[str], config: str) -> dict:
         raise SystemExit(
             "tune: full fine-tuning (lora: null) is SFT with a freeze regex"
         )
-    section, condition, prompt = parts[0][2:]
+    experiment, (section, condition, prompt) = parts[0][0], parts[0][2:]
     rel = (
-        f"adapters/train/{'-'.join(sorted(datasets))}/{section}/{condition}/{prompt}/"
-        f"{recipe['model']}.{config}"
+        f"adapters/{experiment}/{'-'.join(sorted(datasets))}/{section}/{condition}/"
+        f"{prompt}/{recipe['model']}.{config}"
     )
     record = {
         "stage": "tune",
         "prompts": [f"prompts/{r}" for r in sorted(rels)],
+        **({"pairs": f"pairs/{pairs}"} if pairs else {}),
         "recipe": {"name": config, **recipe},
         "model": {"name": recipe["model"], **model_cfg},
         "sampling": {"name": recipe["sampling"], **sampling},
@@ -125,6 +149,7 @@ def plan(prompts: list[str], config: str) -> dict:
         "model_cfg": model_cfg,
         "sampling": sampling,
         "rels": sorted(rels),
+        "pairs": pairs,
         "section": section,
         "rel": rel,
         "record": record,
@@ -135,9 +160,15 @@ def gather(plan: dict) -> tuple[dict, list[dict], Path]:
     """The inputs' provenance, the train rows (prompt, image, target) and the model's
     weights dir; SystemExit on anything missing."""
     recipe, method = plan["recipe"], plan["method"]
-    inputs = {"prompts": {}, "weights": {}}
-    rows = []
-    for r in plan["rels"]:
+    inputs, rows = {"weights": {}}, []
+    if method == "dpo":  # the pairs bring their prompts
+        pairs_dir = paths.SHARED_ROOT / "pairs" / plan["pairs"]
+        inputs["pairs"] = artifacts.artifact_record(pairs_dir)
+        with gzip.open(pairs_dir / "pairs.jsonl.gz", "rt") as f:
+            rows = [json.loads(line) for line in f]
+    else:
+        inputs["prompts"] = {}
+    for r in plan["rels"] if method != "dpo" else ():
         prompt_dir = paths.SHARED_ROOT / "prompts" / r
         inputs["prompts"][r] = artifacts.artifact_record(prompt_dir)
         with gzip.open(prompt_dir / "prompts.jsonl.gz", "rt") as f:
@@ -159,8 +190,13 @@ def gather(plan: dict) -> tuple[dict, list[dict], Path]:
     return inputs, rows, model_dir
 
 
-def run(prompts: list[str], config: str, overwrite: bool = False) -> Path:
-    p = plan(prompts, config)
+def run(
+    config: str,
+    prompts: list[str] | None = None,
+    pairs: str | None = None,
+    overwrite: bool = False,
+) -> Path:
+    p = plan(prompts, config, pairs)
     if artifacts.is_built(p["rel"], p["record"], overwrite):
         return paths.SHARED_ROOT / p["rel"]
 
@@ -203,8 +239,8 @@ def prepare(plan: dict, rows: list[dict], model_dir: Path, work: Path, ncpu: int
         "lora": recipe["lora"],
         "freeze": recipe.get("freeze"),
     }
-    if method == "sft":
-        trainer["sft"] = recipe["sft"]
+    if method in ("sft", "dpo"):
+        trainer[method] = recipe[method]
         trainer["chat_template_kwargs"] = sampling["chat_template_kwargs"]
     else:
         params = {k: v for k, v in sampling["params"].items() if k != "max_tokens"}
@@ -233,7 +269,7 @@ def train(
 ) -> None:
     """The trainer container on this node's GPUs, until it exits. ``nccl``: one node of
     a multi-node job (TRAINER_NODES, with these NCCL settings)."""
-    sft = plan["method"] == "sft"
+    grpo = plan["method"] == "grpo"
     service = TRAINER_NODES if nccl else TRAINER
     env = [f"OMP_NUM_THREADS={max(1, ncpu // (2 * len(devices)))}"]
     env += [f"{k}={v}" for k, v in (nccl or {}).items()]
@@ -243,12 +279,12 @@ def train(
             "--user", f"{os.getuid()}:{os.getgid()}",
             "--volume", f"{work}:/work",
             *(x for e in env for x in ("--env", e)),
-            *(["--no-deps"] if sft else []),  # SFT: no reward service
+            *([] if grpo else ["--no-deps"]),  # the reward service is GRPO's
             service, f"/opt/labrag/{plan['method']}.py", "/work",
             tag=tag,
         )  # fmt: skip
     finally:
-        if not sft:
+        if grpo:
             compose("logs", "grpo-reward", tag=tag, check=False)
         compose("down", "--timeout", "30", tag=tag, check=False)
 
@@ -460,6 +496,9 @@ def train_jsonl(rows: list[dict], method: str) -> bytes:
         }
         if method == "sft":
             record["completion"] = r["target"]
+        elif method == "dpo":
+            record["chosen"] = r["chosen"]["report"]
+            record["rejected"] = r["rejected"]["report"]
         else:
             record["reference"] = r["reference"]
         lines.append(json.dumps(record, ensure_ascii=False) + "\n")

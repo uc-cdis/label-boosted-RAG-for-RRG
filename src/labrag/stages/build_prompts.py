@@ -14,7 +14,8 @@ corpus train only, as val), ``train`` (every train-role study of CheXpert Plus,
 MIMIC-CXR and ReXGradient, corpus train: prompts for fine-tuning the LLM; the
 classifier trained on these studies, so predicted labels are in-sample),
 ``train-sample`` (4,000 train patients per dataset, one study each, corpus train:
-DPO's candidate reports, which need several prompts per study).
+DPO's candidate reports, which need several prompts per study), ``train-heldout``
+(1,000 other train patients per dataset, as train-sample: pairs DPO never trained on).
 
 Conditions: ``retrieval-only`` (top K by image similarity) and ``labrag.<labeler>``
 (Jaccard on positive labels, ties by image similarity; the target's predicted labels in
@@ -152,6 +153,10 @@ TEST = {"targets": ("test",), "corpus": ("train",)}
 TRAIN = {"targets": ("train",), "corpus": ("train",)}
 # DPO's candidates: each study generated under several prompts (pairs)
 TRAIN_SAMPLE = TRAIN | {"sample": {"patients": 4000, "seed": 20261213}}
+# held-out pairs for a DPO adapter: train patients outside train-sample
+TRAIN_HELDOUT = TRAIN | {
+    "sample": {"patients": 1000, "seed": 20261214, "excluding": TRAIN_SAMPLE["sample"]}
+}
 EXPERIMENTS = {
     "pilot": {
         "chexpertplus": {
@@ -168,6 +173,11 @@ EXPERIMENTS = {
         "chexpertplus": TRAIN_SAMPLE,
         "mimic": TRAIN_SAMPLE,
         "rexgradient": TRAIN_SAMPLE,
+    },
+    "train-heldout": {
+        "chexpertplus": TRAIN_HELDOUT,
+        "mimic": TRAIN_HELDOUT,
+        "rexgradient": TRAIN_HELDOUT,
     },
 }
 # label diagnostics -> how the target's labels mix predicted and reference
@@ -891,9 +901,14 @@ def prior_text(studies: pd.DataFrame, adapter, cxr_root: Path) -> dict:
     return dict(zip(prior_of.index, zip(prior_of.to_numpy(), texts)))
 
 
-def sample_targets(target: pd.DataFrame, patients: int, seed: int) -> pd.DataFrame:
+def sample_targets(
+    target: pd.DataFrame, patients: int, seed: int, excluding: dict | None = None
+) -> pd.DataFrame:
     """``patients`` patients drawn uniformly with ``seed``, one random study each, in
-    study order."""
+    study order; none of the patients the sample ``excluding`` draws."""
+    if excluding:
+        drawn = sample_targets(target, **excluding).subject_id
+        target = target[~target.subject_id.isin(drawn)]
     rng = np.random.default_rng(seed)
     picked = rng.choice(np.sort(target.subject_id.unique()), patients, replace=False)
     by_patient = target.groupby("subject_id").groups

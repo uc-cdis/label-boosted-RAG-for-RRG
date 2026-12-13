@@ -203,6 +203,16 @@ def test_sample_takes_one_study_per_drawn_patient():
     assert list(again.index) == list(picked.index)  # row order doesn't matter
 
 
+def test_sample_can_exclude_another_samples_patients():
+    target = pd.DataFrame(
+        {"subject_id": [f"p{k}" for k in range(10)]}, index=[f"s{k}" for k in range(10)]
+    )
+    first = {"patients": 4, "seed": 0}
+    drawn = build_prompts.sample_targets(target, **first)
+    rest = build_prompts.sample_targets(target, 6, 1, excluding=first)
+    assert set(rest.subject_id) == set(target.subject_id) - set(drawn.subject_id)
+
+
 def test_experiment_dataset_is_checked():
     with pytest.raises(SystemExit, match="smoke runs on"):
         build_prompts.run("smoke", "chexpertplus", "findings", "retrieval-only")

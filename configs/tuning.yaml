@@ -405,7 +405,7 @@ medgemma2-26b-dpo-pilot:
   lora:
     <<: *lora
     target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)'
-  dpo:
+  dpo: &dpo
     loss_type: [sigmoid]
     beta: 0.1
     max_length: null
@@ -430,3 +430,20 @@ medgemma2-26b-dpo-pilot:
     report_to: none
     seed: 20261213
     dataloader_num_workers: 2
+
+# medgemma2-26b-dpo-pilot on the confidence prompts (each shown label with the
+# classifier's probability), its pairs from the frozen model's reports under them, plus
+# a likelihood term on the chosen report (TRL's sft loss: mean token NLL, as RPO,
+# NeurIPS 2024, arXiv 2404.19733; weight 1 is our default): the plain pilot's chosen
+# logps fell while it ranked pairs, and its policy never flipped to the chosen report.
+medgemma2-26b-dpo-confidence-pilot:
+  model: medgemma-2-26b-a4b-vision
+  sampling: medgemma2-card
+  studies: null
+  lora:
+    <<: *lora
+    target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)'
+  dpo:
+    <<: *dpo
+    loss_type: [sigmoid, sft]
+    loss_weights: [1.0, 1.0]

@@ -271,7 +271,14 @@ def add_build_prompts(sub) -> None:
     p.add_argument(
         "--confidence",
         action="store_true",
-        help="labrag: show each target label with the classifier's probability",
+        help="labrag and its label diagnostics: show each target label with the "
+        "classifier's probability",
+    )
+    p.add_argument(
+        "--min-probability",
+        type=float,
+        help="labrag: leave out the target labels below this classifier probability "
+        "(0-1) before ranking",
     )
     p.add_argument(
         "--same",

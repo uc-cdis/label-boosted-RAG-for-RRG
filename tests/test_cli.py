@@ -221,6 +221,19 @@ CASES = [
         ),
     ),
     (
+        build_prompts,
+        "build-prompts --experiment val --dataset mimic --section findings --condition labrag "
+        "--predictions a/b/c/d --min-probability 0.6",
+        dict(
+            experiment="val",
+            dataset="mimic",
+            section="findings",
+            condition="labrag",
+            predictions="a/b/c/d",
+            min_probability=0.6,
+        ),
+    ),
+    (
         sides,
         "sides --dataset chexpertplus --section findings",
         dict(dataset="chexpertplus", section="findings"),

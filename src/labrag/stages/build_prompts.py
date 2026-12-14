@@ -70,9 +70,14 @@ same way, after any device types; directory suffix ``.incidentals``. labrag
 ``--incidentals``: the same, predicted by a ``chexbert14.devices.incidentals`` fine-tune,
 which predicts device types too (shown only with ``--devices``); without
 ``--incidentals`` its predicted incidental findings are left out.
-``--confidence`` (labrag): each target label shown with the classifier's probability,
-"Atelectasis (28%)" (its probs file); example labels, label set and ranking unchanged;
-directory suffix ``.confidence``.
+``--confidence`` (labrag and its label diagnostics): each target label shown with the
+classifier's probability, "Atelectasis (28%)" (its probs file; multiclass: the
+positive class's; joint: the higher of the two readouts'), also in the record's
+``label_probs`` (``labels`` stays the plain names); example labels, label set and
+ranking unchanged; directory suffix ``.confidence``.
+``--min-probability P`` (labrag): the target labels with that probability below P left
+out before ranking, as a stricter threshold would (a control for a model that learns
+to drop low-probability labels); directory suffix ``.min-p<100 P>``.
 Multiclass predictions (``--predictions .../chexbert14.mc``, finetune --multiclass)
 give CheXbert's four values per target label; their positives rank as usual. A prompt
 version with ``label_categories`` (e.g. [Positive, Negative, Uncertain, Unmentioned])
@@ -188,6 +193,8 @@ DIAGNOSTICS = {
 }
 SHUFFLED = "labrag-shuffled"
 SHUFFLE_SEED = 20261126
+PROBABILITY = "the classifier's (multiclass: positive class), joint: the higher readout"
+PROBS_CLASS = {True: ".positive", False: ""}  # multiclass: probs.<readout>.<class>.csv
 CONDITIONS = (
     "no-context",
     "retrieval-only",
@@ -227,6 +234,7 @@ def run(
     devices: bool = False,
     incidentals: bool = False,
     confidence: bool = False,
+    min_probability: float | None = None,
     same: str | None = None,
     overwrite: bool = False,
     cxr_root: Path | None = None,
@@ -246,8 +254,8 @@ def run(
             f"build-prompts: {JOINT} takes the {JOINT_PROMPTS}* prompt versions, "
             "and only it does"
         )
-    if joint and (sides or confidence):
-        raise SystemExit(f"build-prompts: no --sides or --confidence for {JOINT}")
+    if joint and sides:
+        raise SystemExit(f"build-prompts: no --sides for {JOINT}")
     version = prompts.load(prompt)
     with_labels = condition.startswith("labrag")  # ranked on and/or shown
     shows_labels = prompts.uses_labels(version)
@@ -298,8 +306,14 @@ def run(
         )
     if sides and severity:
         raise SystemExit("build-prompts: --sides or --severity, not both")
-    if confidence and condition != "labrag":
-        raise SystemExit("build-prompts: --confidence is for labrag")
+    if confidence and not (condition == "labrag" or condition in DIAGNOSTICS):
+        raise SystemExit(
+            "build-prompts: --confidence is for labrag and its label diagnostics"
+        )
+    if min_probability is not None and (
+        condition != "labrag" or not 0 < min_probability < 1
+    ):
+        raise SystemExit("build-prompts: --min-probability (0-1) is for labrag")
     if same is not None and same not in SAME:
         raise SystemExit(f"build-prompts: --same is one of {SAME}")
     if same and not with_examples:
@@ -332,14 +346,12 @@ def run(
             readouts = [section if section in readouts else readouts[0]]
         else:
             raise SystemExit(f"build-prompts: {predictions} has no {section} readout")
-        readout = readouts[0]
         multiclass = labeler.endswith(MULTICLASS_SUFFIX)
         base = labeler.removesuffix(MULTICLASS_SUFFIX)
         with_incidentals = base == WITH_INCIDENTALS
         with_types = with_incidentals or base == WITH_DEVICES
         if multiclass and (
             condition not in ("labrag", SHUFFLED, *DIAGNOSTICS)
-            or confidence
             or corpus_labels != "reference"
         ):
             raise SystemExit(
@@ -402,6 +414,13 @@ def run(
         raise SystemExit(
             f"build-prompts: prompt {prompt!r} lists absent labels: it needs "
             "multiclass --predictions (chexbert14.mc) or labrag-oracle"
+        )
+    if confidence and not shows_labels:
+        raise SystemExit(f"build-prompts: prompt {prompt!r} doesn't show the labels")
+    if (confidence or min_probability is not None) and (categories or absent):
+        raise SystemExit(
+            "build-prompts: --confidence and --min-probability take the positive "
+            f"labels; prompt {prompt!r} shows label categories or absent labels"
         )
     emb_dir = paths.SHARED_ROOT / "embeddings" / dataset / ENCODER
     lab_dir = paths.SHARED_ROOT / "labels" / dataset / section / LABELER
@@ -586,8 +605,17 @@ def run(
             config["severity"] = "reference, target and examples: label (severity)"
             condition_dir += ".severity"
         if confidence:
-            config["confidence"] = "target labels: label (probability, % rounded, 1-99)"
+            config["confidence"] = (
+                "target labels: label (probability, % rounded, 1-99); "
+                f"probability: {PROBABILITY}"
+            )
             condition_dir += ".confidence"
+        if min_probability is not None:
+            config["min_probability"] = (
+                f"target labels with probability < {min_probability} left out before "
+                f"ranking; probability: {PROBABILITY}"
+            )
+            condition_dir += f".min-p{round(100 * min_probability)}"
     else:
         if with_examples:
             config["ranking"] = "cosine"
@@ -673,7 +701,7 @@ def run(
                     mask |= t_group[rows, None] != c_group[None, :]
                 return mask
 
-        target_y = corpus_y = None
+        target_y = corpus_y = prob = None
         if with_labels:
 
             def reference(rows: pd.DataFrame) -> np.ndarray:
@@ -706,6 +734,21 @@ def run(
                 pred = pred.set_index("study_id")
                 assert list(pred.columns) == names, "classifier labels differ"
                 target_y = pred.loc[target.index, names].to_numpy(dtype=int)
+            if confidence or min_probability is not None:
+                files = (
+                    [
+                        pred_dir / f"probs.{r}{PROBS_CLASS[multiclass]}.csv"
+                        for r in readouts
+                    ]
+                    if transfer
+                    else [clf_dir / f"probs.{section}.csv"]
+                )
+                for f in files:  # joint: the higher readout
+                    t = artifacts.read_table(f).set_index("study_id")
+                    t = t.loc[target.index, names]
+                    prob = t if prob is None else np.maximum(prob, t)
+            if min_probability is not None:
+                target_y = target_y * (prob.to_numpy() >= min_probability)
             if condition in DIAGNOSTICS:
                 target_y = mix_labels(condition, target_y, reference(target))
             if condition == SHUFFLED:
@@ -734,26 +777,12 @@ def run(
             table = artifacts.read_table(severity_dir / "severity.csv")
             detail = dict(zip(zip(table.study_id, table.label), table.severity))
 
-        prob = None
-        if confidence:
-            probs_file = (
-                pred_dir / f"probs.{readout}.csv"
-                if transfer
-                else clf_dir / f"probs.{section}.csv"
-            )
-            prob = artifacts.read_table(probs_file).set_index("study_id")
-            prob = prob.loc[target.index, names]
-
         if categories:
             corpus_codes = labels.loc[corpus.index, names].to_numpy()
             shown = version["label_categories"]
 
-        def positives(row: np.ndarray, study_id: str, target=False) -> list[str]:
+        def positives(row: np.ndarray, study_id: str) -> list[str]:
             shown = [n for n, v in zip(names, row) if v]
-            if target and prob is not None:
-                return [
-                    prompts.with_probability(n, prob.at[study_id, n]) for n in shown
-                ]
             return [radgraph_sides.sided(n, detail.get((study_id, n))) for n in shown]
 
         reports = (
@@ -791,9 +820,10 @@ def run(
             if categories:
                 labels_i = prompts.categories(target_codes[i], names, shown)
             else:
-                labels_i = (
-                    positives(target_y[i], study_id, True) if shows_labels else None
-                )
+                labels_i = positives(target_y[i], study_id) if shows_labels else None
+            probs_i = (
+                [float(prob.at[study_id, n]) for n in labels_i] if confidence else None
+            )
             absent_i = (
                 [n for n, c in zip(names, target_codes[i]) if c == 0]
                 if absent
@@ -811,6 +841,7 @@ def run(
                     retrieved,
                     absent_i,
                     shown_indications,
+                    probs_i,
                 )
             )
         summary = write(out, records)
@@ -830,6 +861,7 @@ def run(
         retrieved=None,
         absent_i=None,
         example_indications_i=None,
+        probs_i=None,
     ) -> dict:
         indication_i = None
         if indication:
@@ -843,7 +875,11 @@ def run(
             "messages": prompts.render(
                 version,
                 list(examples),
-                labels_i,
+                (
+                    labels_i
+                    if probs_i is None
+                    else list(map(prompts.with_probability, labels_i, probs_i))
+                ),
                 section,
                 absent_i,
                 indication_i,
@@ -854,6 +890,8 @@ def run(
         if with_image:
             r["image"] = f"{adapter.IMAGE_ROOT}/{row.image_path}"
         shown = {"labels": labels_i} | ({"absent": absent_i} if absent else {})
+        if probs_i is not None:
+            shown["label_probs"] = probs_i
         if indication:
             shown["indication"] = indication_i or None
         if prior:

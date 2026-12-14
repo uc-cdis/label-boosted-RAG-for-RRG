@@ -184,6 +184,14 @@ def test_confidence_is_for_labrag():
         )
 
 
+@pytest.mark.parametrize("condition, p", [("labrag-drop-fp", 0.5), ("labrag", 1.0)])
+def test_min_probability_is_a_labrag_cutoff(condition, p):
+    with pytest.raises(SystemExit, match="--min-probability"):
+        build_prompts.run(
+            "val", "mimic", "findings", condition, predictions=FT, min_probability=p
+        )
+
+
 def test_sides_are_for_the_oracle():
     with pytest.raises(SystemExit, match="--sides is for labrag-oracle"):
         build_prompts.run(
@@ -237,6 +245,19 @@ def test_category_prompts_need_multiclass_predictions():
             "mimic",
             "findings",
             "labrag",
+            predictions=FT + ".mc",
+            corpus_labels="predicted",
+        )
+
+
+def test_probabilities_go_with_positive_labels_only():
+    with pytest.raises(SystemExit, match="take the positive labels"):
+        build_prompts.run(
+            "val",
+            "mimic",
+            "findings",
+            "labrag",
+            "section-pnu-image",
             predictions=FT + ".mc",
             confidence=True,
         )

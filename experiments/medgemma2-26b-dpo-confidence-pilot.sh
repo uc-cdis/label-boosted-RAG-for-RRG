@@ -18,11 +18,11 @@
 # Read against frozen labrag card (medgemma2-sampling-val.sh) with
 # temp/label-reward-check/check.py (kept-correct, kept-wrong, recovered) and the
 # scores. The no-context and retrieval-only arms only if this one beats frozen and the
-# threshold control. Any node.
+# threshold control. Everything on kg35-nvl01 (live logs).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-s() { slurm/submit.sh --parsable --kill-on-invalid-dep=yes "$@"; }
+s() { slurm/submit.sh --parsable --kill-on-invalid-dep=yes -w kg35-nvl01 "$@"; }
 SET=val
 MODEL=medgemma-2-26b-a4b-vision
 SAMPLING=medgemma2-card
